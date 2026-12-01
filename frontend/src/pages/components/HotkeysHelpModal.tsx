@@ -22,7 +22,7 @@ const sections = [
   },
   {
     title: 'Popups',
-    rows: [['E', 'Edit snapshot from notes'], ['D', 'Toggle changes only in diff'], ['Esc', 'Close popup']]
+    rows: [['E', 'Edit snapshot from notes'], ['D', 'Toggle changes only in diff'], ['← / →', 'Previous or next period in diff'], ['Esc', 'Close popup']]
   }
 ];
 

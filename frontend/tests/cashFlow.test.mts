@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyFlowPeriodEntries, flowsBetweenSnapshots, serializeFlowPeriodEntries } from '../src/lib/cashFlow.ts';
+import { copyFlowPeriodEntries, flowsBetweenSnapshots, serializeFlowPeriodEntries, summarizeTransferRoutes } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
 
 const income: FlowEntry = {
@@ -31,6 +31,43 @@ test('selects external movements and both transfer legs in the snapshot interval
   assert.equal(flowsBetweenSnapshots(entries, '2026-09', '2026-11', 'start').length, 4);
   assert.equal(flowsBetweenSnapshots(entries, '2026-11', '2026-11', 'start').length, 0);
   assert.equal(entries[0].month, '2026-09');
+});
+
+test('combines sending currencies per account and destination, using each month’s rate for ribbon values', () => {
+  const transfer: FlowEntry = {
+    ...income, entryType: 'transfer', amount: 100, toAccount: 'Broker', toCurrency: 'EUR', toAmount: 85
+  };
+  const snapshots = new Map([
+    ['2026-08', { id: 1, month: '2026-08', data: { rates: { RUB: 1, USD: 80 }, organizations: [] } }],
+    ['2026-10', { id: 2, month: '2026-10', data: { rates: { RUB: 1, USD: 90, EUR: 105 }, organizations: [] } }]
+  ]);
+  const routes = summarizeTransferRoutes([
+    income,
+    transfer,
+    { ...transfer, month: '2026-09', amount: 50, toAmount: 42 },
+    { ...transfer, month: '2026-10' },
+    { ...transfer, month: '2026-10', account: 'Broker', currency: 'EUR', toAccount: 'Bank', toCurrency: 'USD' },
+    { ...transfer, toAccount: 'Bank', toCurrency: 'RUB' },
+    { ...transfer, currency: 'RUB', amount: 500, month: '2026-09' },
+    { ...transfer, currency: 'GBP' },
+    { ...transfer, account: 'Wallet', currency: 'GBP' },
+    { ...transfer, toCurrency: 'USD', amount: 20, toAmount: 20 },
+    { ...transfer, month: '2026-11' }
+  ], snapshots, 'RUB', '2026-08', '2026-10');
+
+  assert.deepEqual(routes[0], {
+    fromAccount: 'Bank',
+    to: { account: 'Broker', currency: 'EUR' },
+    value: 17_500, sentByCurrency: new Map([['USD', 250], ['RUB', 500], ['GBP', 100]]), received: 382, count: 5, missingRateCount: 2
+  });
+  assert.deepEqual(routes.slice(1).map(({ fromAccount, to, value, count, missingRateCount }) => (
+    [fromAccount, to.account, to.currency, value, count, missingRateCount]
+  )), [
+    ['Broker', 'Bank', 'USD', 10_500, 1, 0],
+    ['Bank', 'Bank', 'RUB', 8_000, 1, 0],
+    ['Bank', 'Broker', 'USD', 1_600, 1, 0],
+    ['Wallet', 'Broker', 'EUR', 0, 1, 1]
+  ]);
 });
 
 test('saving an edited period preserves income and both transfer tags in the request', () => {

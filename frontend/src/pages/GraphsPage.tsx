@@ -8,7 +8,7 @@ import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
 import { isTextInputTarget } from '../lib/hotkeys';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
-import { flowsBetweenSnapshots } from '../lib/cashFlow';
+import { flowsBetweenSnapshots, summarizeTransferRoutes } from '../lib/cashFlow';
 import { snapshotFlowPeriod } from '../lib/snapshotMonth';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { GraphsAnalyticsSections, type HiddenLegendSeries, type LegendGroup } from './components/graphs/GraphsAnalyticsSections';
@@ -336,7 +336,11 @@ export default function GraphsPage() {
     };
   });
 
-  const snapshotsByMonth = new Map(filteredSnapshots.map(snapshot => [snapshot.month, snapshot]));
+  const snapshotsByMonth = useMemo(() => new Map(filteredSnapshots.map(snapshot => [snapshot.month, snapshot])), [filteredSnapshots]);
+  const transferRoutes = useMemo(
+    () => cashFlowEnabled ? summarizeTransferRoutes(flowEntries, snapshotsByMonth, baseCurrency, startMonth, effectiveEndMonth) : [],
+    [cashFlowEnabled, flowEntries, snapshotsByMonth, baseCurrency, startMonth, effectiveEndMonth]
+  );
   // Analytics is driven by snapshots, so movements recorded for a month that was
   // never snapshotted silently reach no chart at all.
   const monthsWithoutSnapshot = Array.from(new Set(flowEntries
@@ -363,7 +367,7 @@ export default function GraphsPage() {
       comment: entry.comment,
       grossAmount,
       taxAmount,
-      fill: entry.direction === 'in' ? '#10b981' : '#ef4444'
+      fill: entry.direction === 'in' ? 'var(--cash-flow-income)' : 'var(--cash-flow-spending)'
     }];
   }).sort((left, right) => left.month.localeCompare(right.month) || left.id - right.id);
 
@@ -575,6 +579,7 @@ export default function GraphsPage() {
         </div>
       ) : <GraphsAnalyticsSections
         baseCurrency={baseCurrency}
+        currencies={settings.currencies}
         cashFlowEnabled={cashFlowEnabled}
         capitalReturnSummary={cashFlowEnabled ? {
           organicChange: periodExternalFlow + periodEstimatedReturn,
@@ -596,10 +601,12 @@ export default function GraphsPage() {
         currencyRatesData={currencyRatesData}
         cashFlowMonthlyData={cashFlowMonthlyData}
         cashFlowEventsData={cashFlowEventsData}
+        transferRoutes={transferRoutes}
         decompositionData={decompositionData}
         hiddenSeries={hiddenSeries}
         netWorthData={netWorthData}
         incomeMultiplePoints={incomeMultiplePoints}
+        latestSnapshot={latestSnapshot}
         hasFlowEntries={flowEntries.length > 0}
         orgTrendData={orgTrendData}
         organizationCurrencyBreakdown={organizationCurrencyBreakdown}

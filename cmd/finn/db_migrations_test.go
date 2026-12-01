@@ -27,8 +27,8 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 5 {
-		t.Fatalf("applied migrations = %+v, want all five migrations", applied)
+	if len(applied) != 6 {
+		t.Fatalf("applied migrations = %+v, want all six migrations", applied)
 	}
 	if err := seedDemo(db); err != nil {
 		t.Fatal(err)
@@ -70,9 +70,12 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 		t.Fatalf("recurring demo rows = salary:%d rent:%d transfers:%d, want 13 each", salaryCount, rentCount, transferCount)
 	}
 
-	var nonYieldingTags string
-	if err := db.QueryRow("SELECT json_extract(value, '$.nonYieldingTags') FROM settings WHERE key = 'master_data'").Scan(&nonYieldingTags); err != nil {
+	var balanceTags, nonYieldingTags string
+	if err := db.QueryRow("SELECT json_extract(value, '$.tags'), json_extract(value, '$.nonYieldingTags') FROM settings WHERE key = 'master_data'").Scan(&balanceTags, &nonYieldingTags); err != nil {
 		t.Fatal(err)
+	}
+	if balanceTags != `["deposit","cash","stocks","checking","debt"]` {
+		t.Fatalf("demo balance tags = %s, want the default tag list", balanceTags)
 	}
 	if nonYieldingTags != `["checking","cash"]` {
 		t.Fatalf("demo non-yielding tags = %s, want checking and cash", nonYieldingTags)
@@ -128,7 +131,7 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 	}
 }
 
-func TestSQLMigrationsBackfillCountriesOnce(t *testing.T) {
+func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +143,7 @@ func TestSQLMigrationsBackfillCountriesOnce(t *testing.T) {
 		CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT UNIQUE NOT NULL, data TEXT NOT NULL, duration_seconds INTEGER DEFAULT 0);
 		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-		INSERT INTO settings (key, value) VALUES ('master_data', '{"organizations":[{"name":"Bank","country":"RUS"},{"name":"Broker","country":"USA","archivedAt":"2026-07-01T00:00:00Z"}]}');
+		INSERT INTO settings (key, value) VALUES ('master_data', '{"organizations":[{"name":"Bank","country":"RUS"},{"name":"Broker","country":"USA","archivedAt":"2026-07-01T00:00:00Z"}],"tags":["cash","custom"]}');
 		INSERT INTO snapshots (month, data) VALUES ('2026-01', '{"comment":"keep me","rates":{"RUB":1},"organizations":[{"id":"bank-id","name":"Bank","balances":[]},{"id":"broker-id","name":"Broker","country":"GBR","balances":[]},{"id":"unknown-id","name":"Unknown","balances":[]}]}');
 	`)
 	if err != nil {
@@ -151,8 +154,20 @@ func TestSQLMigrationsBackfillCountriesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 5 || applied[0].version != 1 || applied[1].version != 2 || applied[2].version != 3 || applied[3].version != 4 || applied[4].version != 5 {
-		t.Fatalf("applied migrations = %+v, want versions 1 through 5", applied)
+	if len(applied) != 6 {
+		t.Fatalf("applied migrations = %+v, want versions 1 through 6", applied)
+	}
+	for index, migration := range applied {
+		if migration.version != index+1 {
+			t.Fatalf("applied migrations = %+v, want versions 1 through 6", applied)
+		}
+	}
+	var balanceTags string
+	if err := db.QueryRow("SELECT json_extract(value, '$.tags') FROM settings WHERE key = 'master_data'").Scan(&balanceTags); err != nil {
+		t.Fatal(err)
+	}
+	if balanceTags != `["cash","custom","debt"]` {
+		t.Fatalf("migrated balance tags = %s, want cash, custom, and debt", balanceTags)
 	}
 
 	var snapshotJSON string

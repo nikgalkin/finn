@@ -17,7 +17,7 @@ import (
 var (
 	defaultFlowCategories = []string{"salary", "other income", "purchase", "flat rent", "loan given", "loan returned"}
 	defaultCurrencies     = []string{"RUB", "USD", "EUR", "UZS"}
-	defaultBalanceTags    = []string{"deposit", "cash", "stocks", "checking"}
+	defaultBalanceTags    = []string{"deposit", "cash", "stocks", "checking", "debt"}
 )
 
 func settingsWithDefaults(value string) (string, error) {
