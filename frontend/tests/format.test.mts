@@ -24,6 +24,7 @@ test('cuts every amount of a whole unit or more to two decimals', () => {
   assert.equal(formatFlowNumber(1234.567), '1,234.56');
   assert.equal(formatFlowNumber(-1234.567), '-1,234.56');
   assert.equal(formatFlowNumber(99999.999), '99,999.99');
+  assert.equal(formatFlowNumber(100_000 / 83), '1,204.81');
 });
 
 test('keeps two significant digits below one unit so an amount never reads as zero', () => {

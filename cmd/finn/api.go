@@ -41,6 +41,9 @@ func settingsWithDefaults(value string) (string, error) {
 	if categories, exists := cashFlow["categories"]; !exists || categories == nil {
 		cashFlow["categories"] = defaultFlowCategories
 	}
+	if _, ok := cashFlow["applyToSnapshot"].(bool); !ok {
+		cashFlow["applyToSnapshot"] = true
+	}
 
 	normalized, err := json.Marshal(settings)
 	if err != nil {
@@ -123,6 +126,7 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 	setupAIAPI(api, db)
 	setupFlowAPI(api, db)
 	setupSnapshotCommentAPI(api, db)
+	setupSnapshotBalanceAPI(api, db)
 
 	api.POST("/shutdown", func(c *gin.Context) {
 		if c.Query("skip_backup") == "true" {

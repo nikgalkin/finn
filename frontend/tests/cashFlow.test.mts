@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyFlowPeriodEntries, flowsBetweenSnapshots, serializeFlowPeriodEntries, summarizeTransferRoutes } from '../src/lib/cashFlow.ts';
+import { copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, flowsBetweenSnapshots, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRoutes } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
+import { applySnapshotBalanceAmounts, findFlowSnapshotRows, newFlowSnapshotChanges, previewFlowSnapshotAmounts } from '../src/lib/flowSnapshot.ts';
 
 const income: FlowEntry = {
   id: 1,
@@ -21,6 +22,100 @@ const income: FlowEntry = {
   toCurrency: '',
   toAmount: 0
 };
+
+test('offers currencies for the selected account and matching tag, deduplicating balance rows', () => {
+  const accounts = flowAccountBalances([
+    { name: 'Bank', balances: [
+      { currency: 'USD', tags: ['deposit'] },
+      { currency: 'USD', tags: ['deposit', 'savings'] },
+      { currency: 'EUR', tags: ['savings'] },
+      { currency: 'RUB' }
+    ] },
+    { name: 'Broker', balances: [{ currency: 'GBP', tags: ['deposit', 'stocks'] }] },
+    { name: 'Savings', balances: [{ currency: 'USD', tags: ['savings'] }, { currency: 'EUR', tags: ['savings'] }] },
+    { name: 'Wallet', balances: [{ currency: 'EUR', tags: ['cash'] }, { currency: 'RUB' }] }
+  ]);
+  assert.deepEqual(flowBalanceChoices(accounts, 'bank', 'deposit'), {
+    hasBalances: true, hasTag: true, tags: ['deposit', 'savings'], currencies: ['USD']
+  });
+  assert.deepEqual(flowBalanceChoices(accounts, 'Bank', '').currencies, ['USD', 'EUR', 'RUB']);
+  assert.deepEqual(flowBalanceChoices(accounts, 'Bank', 'savings').currencies, ['USD', 'EUR']);
+
+  const previous = { account: 'Bank', tag: '', currency: 'RUB' };
+  assert.equal(selectFlowBalance(accounts, previous, { tag: 'deposit' }).currency, 'USD');
+  assert.equal(selectFlowBalance(accounts, previous, { tag: 'savings' }).currency, '');
+  assert.equal(selectFlowBalance(accounts, { ...previous, currency: 'EUR' }, { tag: 'savings' }).currency, 'EUR');
+  assert.equal(selectFlowBalance(accounts, previous, { tag: 'stocks' }).currency, 'RUB');
+  assert.deepEqual(selectFlowBalance(accounts, { ...previous, tag: 'savings' }, { account: 'Broker' }), {
+    account: 'Broker', tag: '', currency: 'GBP'
+  });
+  const wallet = selectFlowBalance(accounts, { ...previous, tag: 'deposit' }, { account: 'Wallet' });
+  assert.deepEqual(wallet, { account: 'Wallet', tag: 'cash', currency: 'EUR' });
+  assert.deepEqual(selectFlowBalance(accounts, wallet, { tag: '' }), {
+    account: 'Wallet', tag: '', currency: 'EUR'
+  });
+  assert.deepEqual(selectFlowBalance(accounts, previous, { account: 'Savings' }), {
+    account: 'Savings', tag: 'savings', currency: ''
+  });
+  assert.deepEqual(selectFlowBalance(accounts, previous, { account: 'New account' }), {
+    account: 'New account', tag: '', currency: 'RUB'
+  });
+});
+
+test('previews only new movements and lets the user choose an ambiguous row or skip either transfer leg', () => {
+  const transfer: FlowEntry = {
+    ...income, id: 2, entryType: 'transfer', direction: 'out', amount: 100,
+    toAccount: 'Cash', toCurrency: 'EUR', toAmount: 80
+  };
+  const changes = newFlowSnapshotChanges([income, transfer], [{ id: income.id }, {}]);
+  const organizations = [
+    { id: 'bank', name: 'Bank', balances: [
+      { currency: 'USD', amount: 500, tags: ['savings'], comment: 'First deposit' },
+      { currency: 'USD', amount: 800, tags: ['savings'], comment: 'Second deposit' },
+      { currency: 'USD', amount: 300, tags: ['checking'] }
+    ] },
+    { id: 'cash', name: 'Cash', balances: [{ currency: 'EUR', amount: 0 }] }
+  ];
+  const rows = findFlowSnapshotRows(changes, organizations);
+  assert.deepEqual(rows[0].candidates.map(row => [row.amount, row.comment]), [[500, 'First deposit'], [800, 'Second deposit']]);
+  assert.deepEqual(previewFlowSnapshotAmounts(rows, {}).amounts, [{ organizationIndex: 1, balanceIndex: 0, amount: 80 }]);
+  const preview = previewFlowSnapshotAmounts(rows, {
+    '2-source': { rowKey: '0-1', checked: true },
+    '2-destination': { rowKey: '1-0', checked: false }
+  });
+  assert.deepEqual(preview.rows.map(row => [row.before, row.after]), [[800, 700], [0, 80]]);
+  assert.deepEqual(preview.amounts, [{ organizationIndex: 0, balanceIndex: 1, amount: 700 }]);
+  const updated = applySnapshotBalanceAmounts(organizations, preview.amounts);
+  assert.equal(updated[0].balances[1].comment, 'Second deposit');
+  assert.equal(updated[0].balances[1].amount, 700);
+  assert.equal(organizations[0].balances[1].amount, 800);
+  assert.equal(updated[1], organizations[1]);
+});
+
+test('previews new income net of tax and combines checked changes to the same row', () => {
+  const incoming = { ...income, amount: 100, taxRate: 10 };
+  const spending: FlowEntry = { ...income, id: 2, direction: 'out', amount: 20 };
+  const changes = newFlowSnapshotChanges([incoming, spending, { ...income, id: 3, account: '' }], []);
+  const rows = findFlowSnapshotRows(changes, [
+    { id: 'bank', name: 'Bank', balances: [{ currency: 'USD', amount: '500 + 100', tags: ['savings'] }] }
+  ]);
+  const preview = previewFlowSnapshotAmounts(rows, {});
+  assert.deepEqual(preview.rows.map(row => [row.before, row.after]), [[600, 690], [690, 670]]);
+  assert.deepEqual(preview.amounts, [{ organizationIndex: 0, balanceIndex: 0, amount: 670 }]);
+  assert.deepEqual(previewFlowSnapshotAmounts(findFlowSnapshotRows(changes, []), {}).amounts, []);
+});
+
+test('rebuilds the unapplied preview after going back and saving with the existing movement ID', () => {
+  const pending = newFlowSnapshotChanges([income], [{}]);
+  const revised = { ...income, amount: 100, taxRate: 0 };
+  const existing = { ...income, id: 2 };
+  const drafts = [revised, existing];
+
+  const review = newFlowSnapshotChanges(drafts, drafts, pending);
+  assert.deepEqual(review.map(change => [change.flowId, change.delta]), [[income.id, 100]]);
+  assert.deepEqual(newFlowSnapshotChanges([existing], [existing], pending), []);
+  assert.deepEqual(newFlowSnapshotChanges(drafts, drafts), []);
+});
 
 test('selects external movements and both transfer legs in the snapshot interval without changing the journal', () => {
   const entries: FlowEntry[] = ['2026-09', '2026-10', '2026-11'].flatMap(month => [

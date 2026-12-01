@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
 import { getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import type { FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
+import { flowAccountBalances, flowBalanceChoices, selectFlowBalance } from '../../lib/cashFlow';
+import type { FlowBalanceOrganization, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
+import type { FlowSnapshotChange, FlowSnapshotReviewState } from '../../lib/flowSnapshot';
 import { AmountFieldHelp, AmountInput } from './AmountInput';
 import { AppSelect, type AppSelectOption } from './AppSelect';
 import { HelpTooltip } from './HelpTooltip';
@@ -13,13 +15,14 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useCloseOnEscape } from '../../hooks/useCloseOnEscape';
 import { CommentModal } from './SnapshotCommentModal';
 import { formatFlowNumber, formatMonth } from '../../lib/format';
+import { FlowSnapshotReview, type FlowSnapshotDraft } from './FlowSnapshotReview';
 
 type FlowPeriodModalProps = {
   month: string;
   entries: FlowEntry[];
   seedEntries?: FlowPeriodSeed[];
   categorySuggestions?: string[];
-  accountTags?: Map<string, string[]>;
+  balanceOrganizations?: readonly FlowBalanceOrganization[];
   settings: AppSettings;
   appendBlank?: boolean;
   focusEntryID?: number;
@@ -27,6 +30,9 @@ type FlowPeriodModalProps = {
   copyPreviousEntries?: FlowPeriodSeed[];
   saving: boolean;
   error: string;
+  snapshotReview?: FlowSnapshotReviewState;
+  snapshotDraft?: FlowSnapshotDraft;
+  onBackFromSnapshot: (review: FlowSnapshotReviewState) => void;
   onMonthChange: (month: string) => void;
   onClose: () => void;
   onSave: (drafts: FlowPeriodDraft[]) => void;
@@ -35,12 +41,23 @@ type FlowPeriodModalProps = {
 const NO_CATEGORY_OPTION = 'No category';
 const NO_ACCOUNT_OPTION = 'None';
 const NO_TAG_OPTION = 'Auto';
-const tagOptionColor = (option: string) => option === NO_TAG_OPTION ? undefined : getTagColor(option);
-const TAG_FIELD_HELP = 'Both are optional. The account links the movement to its balances so analytics can estimate returns per tag. Auto takes the tag from those balances; pick one when that guess is wrong, when the account carries several tags, or when there is no account to name.';
+const NO_BALANCE_ORGANIZATIONS: readonly FlowBalanceOrganization[] = [];
+const TAG_FIELD_HELP = 'Selecting an account with one tag fills it in. A tag with one currency fills in the currency. Auto uses the account’s balances for tag analytics. Search for another tag or currency if the balance is missing.';
 const appSelectOptions = (
   options: string[],
   color?: (option: string) => string | undefined
 ): AppSelectOption[] => options.map(value => ({ value, color: color?.(value) }));
+
+const balanceSelectOptions = (
+  preferred: string[], current: string, all: string[], scoped: boolean, color: (value: string) => string | undefined
+): AppSelectOption[] => {
+  const listed = new Set([...preferred, current].filter(Boolean));
+  return [...new Set([...listed, ...all])].map(value => ({
+    value,
+    color: color(value),
+    searchOnly: scoped && !listed.has(value)
+  }));
+};
 
 const draftID = () => globalThis.crypto?.randomUUID?.() || `flow-${Date.now()}-${Math.random()}`;
 
@@ -112,7 +129,7 @@ export function FlowPeriodModal({
   entries,
   seedEntries = [],
   categorySuggestions = [],
-  accountTags = new Map(),
+  balanceOrganizations = NO_BALANCE_ORGANIZATIONS,
   settings,
   appendBlank = false,
   focusEntryID,
@@ -120,11 +137,15 @@ export function FlowPeriodModal({
   copyPreviousEntries,
   saving,
   error,
+  snapshotReview,
+  snapshotDraft,
+  onBackFromSnapshot,
   onMonthChange,
   onClose,
   onSave
 }: FlowPeriodModalProps) {
   const defaultCurrency = settings.baseCurrency || settings.currencies[0] || 'RUB';
+  const snapshotChanges = snapshotReview?.reviewing ? snapshotReview.changes : undefined;
   const [drafts, setDrafts] = useState<FlowPeriodDraft[]>(() => {
     const initial = [
       ...entries.map(entryToDraft),
@@ -163,10 +184,7 @@ export function FlowPeriodModal({
     ...(settings.tags || []),
     ...drafts.flatMap(draft => [draft.tag, draft.toTag])
   ].filter(Boolean))), [drafts, settings.tags]);
-  const tagOptionsFor = (account: string) => {
-    const preferred = accountTags.get(account) || [];
-    return Array.from(new Set([NO_TAG_OPTION, ...preferred, ...tagOptions]));
-  };
+  const balances = useMemo(() => flowAccountBalances(balanceOrganizations), [balanceOrganizations]);
   const accountSelectOptions = useMemo(() => appSelectOptions(accountOptions), [accountOptions]);
   const ownAccountSelectOptions = useMemo(
     () => appSelectOptions([NO_ACCOUNT_OPTION, ...accountOptions]),
@@ -174,20 +192,32 @@ export function FlowPeriodModal({
   );
   const counterpartySelectOptions = useMemo(() => appSelectOptions(counterpartyOptions), [counterpartyOptions]);
   const categorySelectOptions = useMemo(() => appSelectOptions([NO_CATEGORY_OPTION, ...categoryOptions]), [categoryOptions]);
-  const currencySelectOptions = useMemo(
-    () => appSelectOptions(currencyOptions, getCurrencyColor),
-    [currencyOptions]
-  );
-  const tagSelectOptionsFor = (account: string) => {
-    const preferredTags = new Set(accountTags.get(account) || []);
-    return appSelectOptions(tagOptionsFor(account), tagOptionColor)
-      .map(option => ({ ...option, primary: preferredTags.has(option.value) }));
+  const balanceOptionsFor = (account: string, tag: string, currency: string) => {
+    const choices = flowBalanceChoices(balances, account, tag);
+    const currencies = balanceSelectOptions(choices.currencies, currency, currencyOptions, choices.hasBalances, getCurrencyColor);
+    return {
+      currencies,
+      searchCurrencies: currencies.length > 8 || currencies.some(option => option.searchOnly),
+      tags: balanceSelectOptions(
+        [NO_TAG_OPTION, ...choices.tags], tag, tagOptions, choices.hasBalances,
+        value => value === NO_TAG_OPTION ? undefined : getTagColor(value)
+      )
+    };
   };
 
   const requestClose = () => {
     if (saving) return;
     if (dirty && !window.confirm('Discard unsaved Cash Flow changes?')) return;
     onClose();
+  };
+
+  const backFromSnapshot = (changes: FlowSnapshotChange[], targetMonth: string) => {
+    const savedDrafts = entries.map(entryToDraft);
+    initialDrafts.current = JSON.stringify(savedDrafts);
+    setDrafts(savedDrafts);
+    setValidationError('');
+    onBackFromSnapshot({ changes, targetMonth, reviewing: false });
+    requestAnimationFrame(() => document.getElementById('cash-flow-period-title')?.focus());
   };
 
   useEffect(() => {
@@ -200,7 +230,7 @@ export function FlowPeriodModal({
 
   useBodyScrollLock();
   useCloseOnEscape(requestClose, {
-    enabled: !commentEditor,
+    enabled: !commentEditor && !snapshotChanges,
     capture: false,
     preventDefault: false,
     stopPropagation: false,
@@ -240,6 +270,15 @@ export function FlowPeriodModal({
     setValidationError('');
   };
 
+  const updateEndpoint = (draft: FlowPeriodDraft, end: 'source' | 'destination', change: { account?: string; tag?: string }) => {
+    if (end === 'destination') {
+      const selected = selectFlowBalance(balances, { account: draft.toAccount, tag: draft.toTag, currency: draft.toCurrency }, change);
+      updateDraft(draft.clientID, { toAccount: selected.account, toTag: selected.tag, toCurrency: selected.currency });
+      return;
+    }
+    updateDraft(draft.clientID, selectFlowBalance(balances, draft, change));
+  };
+
   const defaultTaxRate = (counterparty: string) => settings.cashFlow?.taxRates?.[counterparty] || 0;
 
   const copyPrevious = () => {
@@ -269,6 +308,7 @@ export function FlowPeriodModal({
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving || snapshotChanges) return;
     const invalidIndex = drafts.findIndex(draft => {
       const amount = Number(draft.amount);
       const taxRate = Number(draft.taxRate);
@@ -288,11 +328,16 @@ export function FlowPeriodModal({
     onSave(drafts);
   };
 
-  const modal = (
-    <div className="cash-flow-modal-backdrop" data-hotkeys-guard="true" onMouseDown={event => {
-      if (event.target === event.currentTarget) requestClose();
-    }}>
-      <form className="cash-flow-period-modal glass-panel" onSubmit={submit}>
+  const renderEditor = () => {
+    const rows = drafts.map(draft => ({
+      draft,
+      source: balanceOptionsFor(draft.account, draft.tag, draft.currency),
+      destination: draft.entryType === 'transfer'
+        ? balanceOptionsFor(draft.toAccount, draft.toTag, draft.toCurrency)
+        : null
+    }));
+    return (
+      <>
         <div className="cash-flow-period-header">
           <div className="cash-flow-period-header-month">
             <input
@@ -313,7 +358,7 @@ export function FlowPeriodModal({
             />
           </div>
           <div className="cash-flow-period-header-info">
-            <h3>Cash Flow · {formatMonth(month)}</h3>
+            <h3 id="cash-flow-period-title" tabIndex={-1}>Cash Flow · {formatMonth(month)}</h3>
             <p>Edit all movements for this month, then save the period once.</p>
           </div>
           <div className="cash-flow-period-header-actions">
@@ -346,7 +391,7 @@ export function FlowPeriodModal({
         <div className="cash-flow-period-list" ref={listRef}>
           {drafts.length === 0 ? (
             <div className="cash-flow-period-empty">This month will be empty after saving.</div>
-          ) : drafts.map((draft, index) => (
+          ) : rows.map(({ draft, source, destination }, index) => (
             <div
               key={draft.clientID}
               id={draft.id ? `flow-period-entry-${draft.id}` : `flow-period-draft-${draft.clientID}`}
@@ -367,27 +412,27 @@ export function FlowPeriodModal({
                   </QuickHoverTooltip>
                 </div>
               </div>
-              {draft.entryType === 'transfer' ? (
+              {destination ? (
                 <>
                   <div className="cash-flow-field cash-flow-period-counterparty cash-flow-period-transfer-from">
                     <span className="cash-flow-label-with-help">From account · tag <HelpTooltip text={TAG_FIELD_HELP} ariaLabel="Source tag help" width={330} /></span>
                     <div className="cash-flow-account-control">
-                      <AppSelect ariaLabel={`Movement ${index + 1} source account`} value={draft.account} onChange={account => updateDraft(draft.clientID, { account })} options={accountSelectOptions} placeholder="Account" searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
-                      <AppSelect ariaLabel={`Movement ${index + 1} source tag`} value={draft.tag || NO_TAG_OPTION} onChange={tag => updateDraft(draft.clientID, { tag: tag === NO_TAG_OPTION ? '' : tag })} options={tagSelectOptionsFor(draft.account)} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} source account`} value={draft.account} onChange={account => updateEndpoint(draft, 'source', { account })} options={accountSelectOptions} placeholder="Account" searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} source tag`} value={draft.tag || NO_TAG_OPTION} onChange={tag => updateEndpoint(draft, 'source', { tag: tag === NO_TAG_OPTION ? '' : tag })} options={source.tags} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
                     </div>
                   </div>
                   <div className="cash-flow-field cash-flow-period-amount">
                     <span>Sent</span>
                     <div className="cash-flow-amount-control">
                       <AmountInput value={draft.amount} onChange={amount => updateDraft(draft.clientID, { amount })} maximumFractionDigits={8} required ariaLabel={`Movement ${index + 1} sent amount`} />
-                      <AppSelect id={`flow-${draft.clientID}-sent-currency`} name={`flow-${draft.clientID}-sent-currency`} ariaLabel={`Movement ${index + 1} sent currency`} value={draft.currency} onChange={currency => updateDraft(draft.clientID, { currency })} options={currencySelectOptions} placeholder="Currency" searchable={currencyOptions.length > 8} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
+                      <AppSelect id={`flow-${draft.clientID}-sent-currency`} name={`flow-${draft.clientID}-sent-currency`} ariaLabel={`Movement ${index + 1} sent currency`} value={draft.currency} onChange={currency => updateDraft(draft.clientID, { currency })} options={source.currencies} placeholder="Currency" searchable={source.searchCurrencies} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
                     </div>
                   </div>
                   <div className="cash-flow-field cash-flow-period-destination">
                     <span className="cash-flow-label-with-help">To account · tag <HelpTooltip text={TAG_FIELD_HELP} ariaLabel="Destination tag help" width={330} /></span>
                     <div className="cash-flow-account-control">
-                      <AppSelect ariaLabel={`Movement ${index + 1} destination account`} value={draft.toAccount} onChange={toAccount => updateDraft(draft.clientID, { toAccount })} options={accountSelectOptions} placeholder="Account" searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
-                      <AppSelect ariaLabel={`Movement ${index + 1} destination tag`} value={draft.toTag || NO_TAG_OPTION} onChange={toTag => updateDraft(draft.clientID, { toTag: toTag === NO_TAG_OPTION ? '' : toTag })} options={tagSelectOptionsFor(draft.toAccount)} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} destination account`} value={draft.toAccount} onChange={account => updateEndpoint(draft, 'destination', { account })} options={accountSelectOptions} placeholder="Account" searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} destination tag`} value={draft.toTag || NO_TAG_OPTION} onChange={tag => updateEndpoint(draft, 'destination', { tag: tag === NO_TAG_OPTION ? '' : tag })} options={destination.tags} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
                     </div>
                   </div>
                   <div className="cash-flow-field cash-flow-period-received">
@@ -408,7 +453,7 @@ export function FlowPeriodModal({
                     </span>
                     <div className="cash-flow-amount-control">
                       <AmountInput value={draft.toAmount} onChange={toAmount => updateDraft(draft.clientID, { toAmount })} maximumFractionDigits={8} required ariaLabel={`Movement ${index + 1} received amount`} />
-                      <AppSelect id={`flow-${draft.clientID}-received-currency`} name={`flow-${draft.clientID}-received-currency`} ariaLabel={`Movement ${index + 1} received currency`} value={draft.toCurrency} onChange={toCurrency => updateDraft(draft.clientID, { toCurrency })} options={currencySelectOptions} placeholder="Currency" searchable={currencyOptions.length > 8} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
+                      <AppSelect id={`flow-${draft.clientID}-received-currency`} name={`flow-${draft.clientID}-received-currency`} ariaLabel={`Movement ${index + 1} received currency`} value={draft.toCurrency} onChange={toCurrency => updateDraft(draft.clientID, { toCurrency })} options={destination.currencies} placeholder="Currency" searchable={destination.searchCurrencies} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
                     </div>
                   </div>
                 </>
@@ -421,15 +466,15 @@ export function FlowPeriodModal({
                   <div className="cash-flow-field cash-flow-period-account">
                     <span className="cash-flow-label-with-help">Own account · tag <HelpTooltip text={TAG_FIELD_HELP} ariaLabel="Own account and tag help" width={330} /></span>
                     <div className="cash-flow-account-control">
-                      <AppSelect ariaLabel={`Movement ${index + 1} own account`} value={draft.account || NO_ACCOUNT_OPTION} onChange={account => updateDraft(draft.clientID, { account: account === NO_ACCOUNT_OPTION ? '' : account })} options={ownAccountSelectOptions} placeholder={NO_ACCOUNT_OPTION} searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
-                      <AppSelect ariaLabel={`Movement ${index + 1} tag`} value={draft.tag || NO_TAG_OPTION} onChange={tag => updateDraft(draft.clientID, { tag: tag === NO_TAG_OPTION ? '' : tag })} options={tagSelectOptionsFor(draft.account)} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} own account`} value={draft.account || NO_ACCOUNT_OPTION} onChange={account => updateEndpoint(draft, 'source', { account: account === NO_ACCOUNT_OPTION ? '' : account })} options={ownAccountSelectOptions} placeholder={NO_ACCOUNT_OPTION} searchable searchPlaceholder="Find account…" width="100%" dropdownWidth={240} height="36px" textAlign="left" />
+                      <AppSelect ariaLabel={`Movement ${index + 1} tag`} value={draft.tag || NO_TAG_OPTION} onChange={tag => updateEndpoint(draft, 'source', { tag: tag === NO_TAG_OPTION ? '' : tag })} options={source.tags} placeholder={NO_TAG_OPTION} searchable searchPlaceholder="Find tag…" width="100%" dropdownWidth={220} height="36px" textAlign="left" />
                     </div>
                   </div>
                   <div className="cash-flow-field cash-flow-period-amount">
                     <span>{draft.direction === 'in' && Number(draft.taxRate) > 0 ? 'Gross amount' : 'Amount'}</span>
                     <div className="cash-flow-amount-control">
                       <AmountInput value={draft.amount} onChange={amount => updateDraft(draft.clientID, { amount })} maximumFractionDigits={8} required ariaLabel={`Movement ${index + 1} amount`} />
-                      <AppSelect id={`flow-${draft.clientID}-currency`} name={`flow-${draft.clientID}-currency`} ariaLabel={`Movement ${index + 1} currency`} value={draft.currency} onChange={currency => updateDraft(draft.clientID, { currency })} options={currencySelectOptions} placeholder="Currency" searchable={currencyOptions.length > 8} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
+                      <AppSelect id={`flow-${draft.clientID}-currency`} name={`flow-${draft.clientID}-currency`} ariaLabel={`Movement ${index + 1} currency`} value={draft.currency} onChange={currency => updateDraft(draft.clientID, { currency })} options={source.currencies} placeholder="Currency" searchable={source.searchCurrencies} searchPlaceholder="Find currency…" width="100%" dropdownWidth={180} height="36px" textAlign="left" />
                     </div>
                   </div>
                   <div className="cash-flow-field cash-flow-period-tax">
@@ -471,6 +516,31 @@ export function FlowPeriodModal({
             {saving ? <Spinner label="Saving Cash Flow period" size={16} /> : <Save size={16} />} Save period
           </button>
         </div>
+      </>
+    );
+  };
+
+  const modal = (
+    <div className="cash-flow-modal-backdrop" data-hotkeys-guard="true" onMouseDown={event => {
+      if (!snapshotChanges && event.target === event.currentTarget) requestClose();
+    }}>
+      <form
+        className={snapshotChanges ? 'glass-panel cash-flow-import-modal flow-snapshot-modal' : 'glass-panel cash-flow-period-modal'}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={snapshotChanges ? 'flow-snapshot-title' : 'cash-flow-period-title'}
+        onSubmit={submit}
+      >
+        {snapshotChanges ? (
+          <FlowSnapshotReview
+            changes={snapshotChanges}
+            flowMonth={month}
+            initialTargetMonth={snapshotReview?.targetMonth}
+            draft={snapshotDraft}
+            onBack={backFromSnapshot}
+            onClose={onClose}
+          />
+        ) : renderEditor()}
       </form>
     </div>
   );
@@ -478,7 +548,7 @@ export function FlowPeriodModal({
   return (
     <>
       {createPortal(modal, document.body)}
-      {commentEditor && (
+      {commentEditor && !snapshotChanges && (
         <CommentModal
           title="Movement comment"
           description="Enter saves · Shift+Enter adds a new line · Esc closes"

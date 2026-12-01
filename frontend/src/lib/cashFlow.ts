@@ -1,4 +1,4 @@
-import type { FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
+import type { Balance, FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
 import { convertHistoricalAmount } from './finance.ts';
 import { snapshotFlowPeriod } from './snapshotMonth.ts';
 
@@ -26,6 +26,58 @@ export const serializeFlowPeriodEntries = (drafts: FlowPeriodDraft[]) => drafts
     taxRate: draft.entryType === 'external' && draft.direction === 'in' ? Number(draft.taxRate) : 0,
     toAmount: Number(draft.toAmount || 0)
   }));
+
+type FlowBalanceReference = Pick<Balance, 'currency' | 'tags'>;
+export type FlowBalanceOrganization = { name: string; balances: readonly FlowBalanceReference[] };
+type FlowEndpoint = Pick<FlowEntry, 'account' | 'currency' | 'tag'>;
+
+const balanceKey = (value: string) => value.trim().toLocaleLowerCase();
+
+export const flowAccountBalances = (organizations: readonly FlowBalanceOrganization[]) => {
+  const byAccount = new Map<string, FlowBalanceReference[]>();
+  for (const organization of organizations) {
+    const key = balanceKey(organization.name);
+    if (!key) continue;
+    byAccount.set(key, [...(byAccount.get(key) ?? []), ...organization.balances.filter(balance => balance.currency?.trim())]);
+  }
+  return byAccount;
+};
+
+export const flowBalanceChoices = (
+  accounts: ReturnType<typeof flowAccountBalances>, account: string, tag: string
+) => {
+  const balances = accounts.get(balanceKey(account)) ?? [];
+  const matching = tag ? balances.filter(balance => balance.tags?.some(value => balanceKey(value) === balanceKey(tag))) : [];
+  return {
+    hasBalances: balances.length > 0,
+    hasTag: matching.length > 0,
+    tags: [...new Set(balances.flatMap(balance => balance.tags ?? []).map(value => value.trim()).filter(Boolean))],
+    currencies: [...new Set((matching.length ? matching : balances).map(balance => balance.currency.trim().toUpperCase()))]
+  };
+};
+
+export const selectFlowBalance = (
+  accounts: ReturnType<typeof flowAccountBalances>, previous: FlowEndpoint, change: Partial<Pick<FlowEndpoint, 'account' | 'tag'>>
+): FlowEndpoint => {
+  const account = change.account ?? previous.account;
+  let tag = change.tag ?? previous.tag;
+  if (account === previous.account && tag === previous.tag) return { account, tag, currency: previous.currency };
+
+  let choices = flowBalanceChoices(accounts, account, tag);
+  if (change.account !== undefined && choices.hasBalances && !choices.hasTag) {
+    const accountTag = choices.tags.length === 1 ? choices.tags[0] : '';
+    if (tag !== accountTag) {
+      tag = accountTag;
+      choices = flowBalanceChoices(accounts, account, tag);
+    }
+  }
+  if (!choices.hasBalances || (tag && !choices.hasTag)) return { account, tag, currency: previous.currency };
+
+  const currency = choices.currencies.length === 1
+    ? choices.currencies[0]
+    : choices.currencies.includes(previous.currency) ? previous.currency : '';
+  return { account, tag, currency };
+};
 
 type FlowCurrencySummary = {
   incoming: number;

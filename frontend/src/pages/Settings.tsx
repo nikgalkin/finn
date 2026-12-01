@@ -371,6 +371,7 @@ export default function Settings() {
       })),
       cashFlow: {
         enabled: settings.cashFlow?.enabled ?? false,
+        applyToSnapshot: settings.cashFlow?.applyToSnapshot ?? true,
         sources: (settings.cashFlow?.sources || []).map(source => source.trim()).filter(Boolean),
         taxRates: Object.fromEntries((settings.cashFlow?.sources || []).flatMap(source => {
           const normalizedSource = source.trim();
@@ -933,6 +934,29 @@ export default function Settings() {
           </section>
         }
       >
+          <section className="cash-flow-settings-status">
+            <div className="flex items-center gap-2">
+              <span id="settings-apply-flow-label">Apply Cash Flow to snapshot</span>
+              <HelpTooltip text="After saving new movements with an own account, review balance changes. The snapshot defaults to the Cash Flow month." ariaLabel="Apply Cash Flow to snapshot explanation" />
+            </div>
+            <div className="settings-enabled-switch" role="group" aria-labelledby="settings-apply-flow-label">
+              {[false, true].map(enabled => {
+                const active = (settings.cashFlow?.applyToSnapshot ?? true) === enabled;
+                return (
+                  <button
+                    key={String(enabled)}
+                    type="button"
+                    className={active ? `is-active is-${enabled ? 'on' : 'off'}` : ''}
+                    aria-pressed={active}
+                    disabled={!settings.cashFlow?.enabled}
+                    onClick={() => updateCashFlow({ applyToSnapshot: enabled })}
+                  >
+                    {enabled ? 'On' : 'Off'}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
           <div className="cash-flow-settings-grid" style={{ opacity: settings.cashFlow?.enabled ? 1 : 0.55 }}>
             <section className="cash-flow-settings-section">
               <div className="cash-flow-settings-section-header">

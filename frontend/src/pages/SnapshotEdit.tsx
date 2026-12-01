@@ -17,6 +17,7 @@ import { useSnapshotDraft } from './hooks/useSnapshotDraft';
 import { stripCommentsFromSnapshot, useSnapshotEditorData } from './hooks/useSnapshotEditorData';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { copyFlowPeriodEntries, serializeFlowPeriodEntries } from '../lib/cashFlow';
+import { applySnapshotBalanceAmounts, newFlowSnapshotChanges, type FlowSnapshotReviewState } from '../lib/flowSnapshot';
 import { fetchLatestCurrencyRates } from '../lib/exchangeRates';
 import { normalizeRates } from '../lib/finance';
 import { normalizeSnapshotAmounts } from '../lib/snapshotAmounts';
@@ -65,7 +66,12 @@ export default function SnapshotEdit() {
   const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [newBalances, setNewBalances] = useState<Array<{ orgId: string; index: number }>>([]);
   const [recentlyAddedOrgId, setRecentlyAddedOrgId] = useState<string | null>(null);
-  const [cashFlowEditor, setCashFlowEditor] = useState<{ month: string; entries: FlowEntry[]; previousEntries: ReturnType<typeof copyFlowPeriodEntries> } | null>(null);
+  const [cashFlowEditor, setCashFlowEditor] = useState<{
+    month: string;
+    entries: FlowEntry[];
+    previousEntries: ReturnType<typeof copyFlowPeriodEntries>;
+    snapshotReview?: FlowSnapshotReviewState;
+  } | null>(null);
   const [cashFlowLoading, setCashFlowLoading] = useState(false);
   const [cashFlowSaving, setCashFlowSaving] = useState(false);
   const [cashFlowError, setCashFlowError] = useState('');
@@ -80,13 +86,6 @@ export default function SnapshotEdit() {
     if (!initialDataHash) return false;
     return initialDataHash !== JSON.stringify({ data, currentMonth });
   }, [data, currentMonth, initialDataHash]);
-
-  const accountTags = useMemo(() => new Map(data.organizations
-    .filter(organization => organization.name)
-    .map(organization => [
-      organization.name,
-      Array.from(new Set(organization.balances.flatMap(balance => balance.tags || []).filter(Boolean)))
-    ])), [data.organizations]);
 
   const { draftToRestore, setDraftToRestore, discardDraft } = useSnapshotDraft({
     draftKey,
@@ -307,6 +306,7 @@ export default function SnapshotEdit() {
     setCashFlowSaving(true);
     setCashFlowError('');
     try {
+      const reviewEnabled = settings.cashFlow?.enabled && settings.cashFlow.applyToSnapshot !== false;
       const response = await fetch(`${API_URL}/flows/months/${cashFlowEditor.month}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -318,7 +318,14 @@ export default function SnapshotEdit() {
         const payload = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(payload?.error || 'Could not save the Cash Flow period.');
       }
-      setCashFlowEditor(null);
+      const saved = await response.json() as FlowEntry[];
+      const changes = reviewEnabled
+        ? newFlowSnapshotChanges(saved, drafts, cashFlowEditor.snapshotReview?.changes) : [];
+      setCashFlowEditor(changes.length ? {
+        ...cashFlowEditor,
+        entries: saved,
+        snapshotReview: { changes, targetMonth: cashFlowEditor.snapshotReview?.targetMonth, reviewing: true }
+      } : null);
     } catch (error) {
       setCashFlowError(error instanceof Error ? error.message : 'Could not save the Cash Flow period.');
     } finally {
@@ -807,12 +814,21 @@ export default function SnapshotEdit() {
           month={cashFlowEditor.month}
           entries={cashFlowEditor.entries}
           copyPreviousEntries={cashFlowEditor.previousEntries}
-          accountTags={accountTags}
+          balanceOrganizations={data.organizations}
           settings={settings}
           appendBlank={cashFlowEditor.entries.length === 0}
           lockMonth
           saving={cashFlowSaving}
           error={cashFlowError}
+          snapshotReview={cashFlowEditor.snapshotReview}
+          onBackFromSnapshot={snapshotReview => setCashFlowEditor(previous => previous && { ...previous, snapshotReview })}
+          snapshotDraft={{
+            organizations: data.organizations,
+            onApply: amounts => setData(previous => ({
+              ...previous,
+              organizations: applySnapshotBalanceAmounts(previous.organizations, amounts)
+            }))
+          }}
           onMonthChange={() => undefined}
           onClose={() => {
             if (cashFlowSaving) return;

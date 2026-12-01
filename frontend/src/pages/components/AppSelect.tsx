@@ -13,6 +13,7 @@ export type AppSelectOption = {
   keywords?: string[];
   isCustom?: boolean;
   primary?: boolean;
+  searchOnly?: boolean;
 };
 
 type AppSelectProps = {
@@ -89,10 +90,16 @@ export function AppSelect({
   const hasSearch = searchable || allowCustom;
 
   const selectedOption = options.find(option => option.value === value);
+  const listedOptions = useMemo(
+    () => options.some(option => option.searchOnly)
+      ? options.filter(option => !option.searchOnly || option.value === value)
+      : options,
+    [options, value]
+  );
   const filteredOptions = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    return query ? options.filter(option => optionText(option).includes(query)) : options;
-  }, [options, search]);
+    return query ? options.filter(option => optionText(option).includes(query)) : listedOptions;
+  }, [listedOptions, options, search]);
   const visibleOptions = useMemo(() => {
     const customValue = search.trim();
     const exactOption = options.some(option => option.value.toLocaleLowerCase() === customValue.toLocaleLowerCase());
@@ -157,22 +164,22 @@ export function AppSelect({
     setSearch('');
     setIsOpen(true);
 
-    const selectedIndex = options.findIndex(option => option.value === value && !option.disabled);
+    const selectedIndex = listedOptions.findIndex(option => option.value === value && !option.disabled);
     if (selectedIndex >= 0) {
       setActiveIndex(selectedIndex);
       return;
     }
     if (preferredDirection === 1) {
-      setActiveIndex(firstEnabledIndex(options));
+      setActiveIndex(firstEnabledIndex(listedOptions));
       return;
     }
-    for (let index = options.length - 1; index >= 0; index -= 1) {
-      if (!options[index].disabled) {
+    for (let index = listedOptions.length - 1; index >= 0; index -= 1) {
+      if (!listedOptions[index].disabled) {
         setActiveIndex(index);
         return;
       }
     }
-  }, [disabled, firstEnabledIndex, options, updatePosition, value]);
+  }, [disabled, firstEnabledIndex, listedOptions, updatePosition, value]);
 
   const close = useCallback((restoreFocus = false) => {
     setIsOpen(false);

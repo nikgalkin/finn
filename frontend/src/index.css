@@ -2712,6 +2712,66 @@ main > .page-loader { animation: none; }
   overflow: hidden;
 }
 
+.flow-snapshot-modal { width: min(620px, 100%); }
+
+.flow-snapshot-body { overflow: auto; }
+
+.flow-snapshot-target,
+.flow-snapshot-message,
+.flow-snapshot-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.flow-snapshot-error { justify-content: space-between; }
+
+.flow-snapshot-target,
+.flow-snapshot-message { color: var(--text-secondary); font-size: 13px; }
+
+.flow-snapshot-target .cash-flow-month-input { width: 170px; }
+
+.flow-snapshot-message { margin: 0; }
+
+.flow-snapshot-error { margin: 0; flex-wrap: wrap; }
+
+.flow-snapshot-change {
+  padding: 10px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+}
+
+.flow-snapshot-change-label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.flow-snapshot-change-label input { margin: 2px 0 0; accent-color: var(--accent); }
+
+.flow-snapshot-change-label small,
+.flow-snapshot-amounts small { display: block; overflow-wrap: anywhere; }
+
+.flow-snapshot-change-detail {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0 0 23px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.flow-snapshot-amounts { font-variant-numeric: tabular-nums; }
+
+.flow-snapshot-amounts strong { color: var(--text-primary); }
+
+.quick-hover-anchor.flow-snapshot-amount-hover { display: inline; }
+
+.flow-snapshot-back { margin-inline-end: auto; }
+
+.flow-snapshot-modal .cash-flow-period-footer { flex-wrap: wrap; column-gap: 8px; }
+
 .cash-flow-import-summary {
   display: flex;
   align-items: center;
@@ -3150,6 +3210,8 @@ main > .page-loader { animation: none; }
 }
 
 .settings-enabled-switch button:hover { color: var(--text-primary); }
+
+.settings-enabled-switch button:disabled { opacity: 0.45; cursor: default; }
 
 .settings-enabled-switch button:focus-visible { outline: 2px solid rgba(var(--brand-rgb), 0.75); outline-offset: 1px; }
 
@@ -4936,6 +4998,8 @@ main > .page-loader { animation: none; }
   .cash-flow-year-summary,
   .ai-chat-page .sticky-page-header,
   .ai-status-card { align-items: flex-start; flex-direction: column; }
+
+  .flow-snapshot-modal .cash-flow-period-header { flex-direction: row; }
 
   .snapshot-diff-recorded-flow-heading { grid-template-columns: 1fr; gap: 8px; }
 

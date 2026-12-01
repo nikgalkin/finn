@@ -29,10 +29,13 @@ func TestSettingsWithDefaultsAddsMissingLists(t *testing.T) {
 	if !reflect.DeepEqual(cashFlow["categories"], []any{"salary", "other income", "purchase", "flat rent", "loan given", "loan returned"}) {
 		t.Fatalf("categories = %#v", cashFlow["categories"])
 	}
+	if cashFlow["applyToSnapshot"] != true {
+		t.Fatalf("applyToSnapshot = %#v, want enabled by default", cashFlow["applyToSnapshot"])
+	}
 }
 
 func TestSettingsWithDefaultsPreservesExplicitLists(t *testing.T) {
-	value, err := settingsWithDefaults(`{"currencies":[],"tags":[],"cashFlow":{"enabled":true,"categories":[]}}`)
+	value, err := settingsWithDefaults(`{"currencies":[],"tags":[],"cashFlow":{"enabled":true,"applyToSnapshot":false,"categories":[]}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,5 +56,8 @@ func TestSettingsWithDefaultsPreservesExplicitLists(t *testing.T) {
 	}
 	if cashFlow["enabled"] != true {
 		t.Fatalf("cashFlow enabled = %#v, want preserved value", cashFlow["enabled"])
+	}
+	if cashFlow["applyToSnapshot"] != false {
+		t.Fatalf("applyToSnapshot = %#v, want preserved value", cashFlow["applyToSnapshot"])
 	}
 }

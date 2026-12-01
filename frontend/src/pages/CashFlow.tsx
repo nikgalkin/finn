@@ -18,6 +18,7 @@ import { FlowNetSummary } from './components/FlowNetSummary';
 import { AppSelect } from './components/AppSelect';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../lib/flowCsv';
 import type { FlowCsvPreview } from '../lib/flowCsv';
+import { newFlowSnapshotChanges, type FlowSnapshotReviewState } from '../lib/flowSnapshot';
 import { orientExchangeRate } from '../lib/finance';
 import { formatCompactFlowAmount, formatExchangeRate, formatFlowAmount, formatFullFlowAmount, formatMonth, getDeltaColor } from '../lib/format';
 
@@ -114,7 +115,13 @@ export default function CashFlow() {
   const [commentEditor, setCommentEditor] = useState<{ entry: FlowEntry; text: string } | null>(null);
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentError, setCommentError] = useState('');
-  const [periodEditor, setPeriodEditor] = useState<{ month: string; focusEntryID?: number; appendBlank?: boolean; seedEntries?: FlowPeriodSeed[] } | null>(null);
+  const [periodEditor, setPeriodEditor] = useState<{
+    month: string;
+    focusEntryID?: number;
+    appendBlank?: boolean;
+    seedEntries?: FlowPeriodSeed[];
+    snapshotReview?: FlowSnapshotReviewState;
+  } | null>(null);
   const [startMonth, setStartMonth] = useState('');
   const [endMonth, setEndMonth] = useState('');
   const [directionFilter, setDirectionFilter] = useState<FlowMovementFilter>('all');
@@ -160,18 +167,8 @@ export default function CashFlow() {
 
   const months = useMemo(() => Array.from(new Set(entries.map(entry => entry.month))).sort((a, b) => a.localeCompare(b)), [entries]);
   const allCategorySuggestions = useMemo(() => Array.from(new Set(entries.map(entry => entry.category).filter(Boolean))).sort((a, b) => a.localeCompare(b)), [entries]);
-  const accountTags = useMemo(() => {
-    const byAccount = new Map<string, string[]>();
-    snapshots.forEach(snapshot => snapshot.data.organizations.forEach(organization => {
-      if (!organization.name) return;
-      const known = byAccount.get(organization.name) || [];
-      organization.balances.forEach(balance => (balance.tags || []).forEach(tag => {
-        if (tag && !known.includes(tag)) known.push(tag);
-      }));
-      byAccount.set(organization.name, known);
-    }));
-    return byAccount;
-  }, [snapshots]);
+  const editorMonth = periodEditor?.month;
+  const editorSnapshot = editorMonth ? snapshots.find(snapshot => snapshot.month <= editorMonth) : undefined;
   const effectiveEndMonth = endMonth && startMonth && endMonth < startMonth ? startMonth : endMonth;
 
   useEffect(() => {
@@ -424,10 +421,11 @@ export default function CashFlow() {
   };
 
   const savePeriod = async (drafts: FlowPeriodDraft[]) => {
-    if (!periodEditor) return;
+    if (!periodEditor || saving) return;
     setSaving(true);
     setError('');
     try {
+      const reviewEnabled = settings.cashFlow?.enabled && settings.cashFlow.applyToSnapshot !== false;
       const response = await fetch(`${API_URL}/flows/months/${periodEditor.month}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -441,7 +439,14 @@ export default function CashFlow() {
         ...previous.filter(entry => entry.month !== periodEditor.month),
         ...saved
       ]));
-      setPeriodEditor(null);
+      const changes = reviewEnabled
+        ? newFlowSnapshotChanges(saved, drafts, periodEditor.snapshotReview?.changes) : [];
+      setPeriodEditor(changes.length ? {
+        ...periodEditor,
+        appendBlank: false,
+        seedEntries: undefined,
+        snapshotReview: { changes, targetMonth: periodEditor.snapshotReview?.targetMonth, reviewing: true }
+      } : null);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save the Cash Flow period.');
     } finally {
@@ -487,12 +492,14 @@ export default function CashFlow() {
           entries={entries.filter(entry => entry.month === periodEditor.month)}
           seedEntries={periodEditor.seedEntries}
           categorySuggestions={allCategorySuggestions}
-          accountTags={accountTags}
+          balanceOrganizations={editorSnapshot?.data.organizations}
           settings={settings}
           appendBlank={periodEditor.appendBlank}
           focusEntryID={periodEditor.focusEntryID}
           saving={saving}
           error={error}
+          snapshotReview={periodEditor.snapshotReview}
+          onBackFromSnapshot={snapshotReview => setPeriodEditor(previous => previous && { ...previous, snapshotReview })}
           onMonthChange={month => {
             setError('');
             setPeriodEditor({
