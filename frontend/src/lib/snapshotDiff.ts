@@ -2,6 +2,23 @@ import type { Balance, ParsedSnapshot } from '../types';
 
 export type DiffStatus = 'new' | 'deleted' | 'up' | 'down' | 'stable';
 
+export function stepSnapshotDiffPeriod(
+  months: readonly string[],
+  currentMonth: string,
+  previousMonth: string | undefined,
+  direction: -1 | 1
+) {
+  const currentIndex = months.indexOf(currentMonth);
+  const nextCurrentIndex = currentIndex + direction;
+  if (currentIndex < 0 || !months[nextCurrentIndex]) return null;
+
+  const previousIndex = months.indexOf(previousMonth ?? '');
+  const nextPreviousIndex = previousIndex < 0 ? nextCurrentIndex - 1 : previousIndex + direction;
+  if (nextPreviousIndex < 0 && nextCurrentIndex !== 0) return null;
+
+  return { currentMonth: months[nextCurrentIndex], previousMonth: months[nextPreviousIndex] ?? '' };
+}
+
 type DiffBalanceNode = {
   currency: string;
   currentTags: string[];

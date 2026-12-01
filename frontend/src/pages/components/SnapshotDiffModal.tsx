@@ -8,7 +8,7 @@ import type { FlowEntry, ParsedSnapshot } from '../../types';
 import { summarizeFlowEntries } from '../../lib/cashFlow';
 import { DELTA_NEGATIVE_COLOR, DELTA_NEUTRAL_COLOR, DELTA_POSITIVE_COLOR, formatExchangeRate, formatNumber } from '../../lib/format';
 import { convertAmount, inferRateReferenceCurrency, orientExchangeRate } from '../../lib/finance';
-import { buildTreeDiffData } from '../../lib/snapshotDiff';
+import { buildTreeDiffData, stepSnapshotDiffPeriod } from '../../lib/snapshotDiff';
 import type { DiffStatus } from '../../lib/snapshotDiff';
 import { isTextInputTarget } from '../../lib/hotkeys';
 import { FlowNetSummary } from './FlowNetSummary';
@@ -296,7 +296,7 @@ export function SnapshotDiffModal({
   onScrollTopChangeRef.current = onScrollTopChange;
   const selectedCurrent = snapshots.find(snapshot => snapshot.month === currentMonth) || current;
   const selectedPrevious = snapshots.find(snapshot => snapshot.month === previousMonth) || null;
-  const availableMonths = useMemo(() => snapshots.map(snapshot => snapshot.month), [snapshots]);
+  const availableMonths = useMemo(() => snapshots.map(snapshot => snapshot.month).sort(), [snapshots]);
   const availableMonthOptions = useMemo(
     () => availableMonths.map(value => ({ value })),
     [availableMonths]
@@ -328,20 +328,14 @@ export function SnapshotDiffModal({
     [selectedMonthFlowEntries]
   );
 
-  const handlePreviousMonthChange = (month: string) => {
-    setPreviousMonth(month);
-    if (selectedCurrent.month < month) {
-      setCurrentMonth(month);
-      onPeriodChange(month, month);
-      return;
-    }
-    onPeriodChange(selectedCurrent.month, month);
-  };
+  const selectPeriod = useCallback((currentMonth: string, previousMonth: string) => {
+    setCurrentMonth(currentMonth);
+    setPreviousMonth(previousMonth);
+    onPeriodChange(currentMonth, previousMonth);
+  }, [onPeriodChange]);
 
-  const handleCurrentMonthChange = (month: string) => {
-    setCurrentMonth(month);
-    onPeriodChange(month, selectedPrevious?.month || '');
-  };
+  const handlePreviousMonthChange = (month: string) => selectPeriod(selectedCurrent.month < month ? month : selectedCurrent.month, month);
+  const handleCurrentMonthChange = (month: string) => selectPeriod(month, selectedPrevious?.month || '');
 
   const flushScrollTop = useCallback(() => {
     window.clearTimeout(scrollSaveTimeoutRef.current);
@@ -369,17 +363,26 @@ export function SnapshotDiffModal({
   }, [flushScrollTop]);
 
   useEffect(() => {
-    const handleEditHotkey = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target) || event.code !== 'KeyE') return;
+    const handleDiffHotkey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) return;
+      if (event.code === 'KeyE') {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        navigate(`/snapshot/${selectedCurrent.month}`);
+        return;
+      }
+
+      if (event.shiftKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || document.querySelector('[data-escape-guard="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      event.stopImmediatePropagation();
-      navigate(`/snapshot/${selectedCurrent.month}`);
+      const next = stepSnapshotDiffPeriod(availableMonths, selectedCurrent.month, selectedPrevious?.month, event.key === 'ArrowLeft' ? -1 : 1);
+      if (next) selectPeriod(next.currentMonth, next.previousMonth);
     };
 
-    window.addEventListener('keydown', handleEditHotkey, true);
-    return () => window.removeEventListener('keydown', handleEditHotkey, true);
-  }, [navigate, selectedCurrent.month]);
+    window.addEventListener('keydown', handleDiffHotkey, true);
+    return () => window.removeEventListener('keydown', handleDiffHotkey, true);
+  }, [availableMonths, navigate, selectPeriod, selectedCurrent.month, selectedPrevious?.month]);
 
   return (
     <ModalPortal className="snapshot-diff-modal-backdrop" zIndex={10_000} onClose={onClose}>
@@ -389,7 +392,7 @@ export function SnapshotDiffModal({
         onClick={event => event.stopPropagation()}
       >
         <div className="snapshot-diff-header mb-3">
-          <div className="snapshot-diff-period-picker">
+          <div className="snapshot-diff-period-picker" title="Use ← and → to move between snapshot comparisons">
             <span>From</span>
             <AppSelect
               ariaLabel="Diff start month"

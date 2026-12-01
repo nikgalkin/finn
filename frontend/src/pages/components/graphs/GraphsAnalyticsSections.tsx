@@ -20,12 +20,16 @@ import {
 } from '../../../lib/format';
 import type { TaggedCapitalReturnSummary as TagReturnStat } from '../../../lib/finance';
 import type { IncomeMultipleIssue, IncomeMultiplePoint } from '../../../lib/netWorthIncome';
+import type { TransferRoute } from '../../../lib/cashFlow';
+import type { ParsedSnapshot } from '../../../types';
 import { getCurrencyColor, getTagColor } from '../../../types';
 import { HelpTooltip } from '../HelpTooltip';
 import { ModalPortal } from '../ModalPortal';
 import { ScrollForMore } from '../ScrollForMore';
 import { SegmentedControl } from '../SegmentedControl';
+import { ExpectedMonthlySpending } from './ExpectedMonthlySpending';
 import { GraphTooltip, SimpleGraphTooltip } from './GraphTooltip';
+import { TransferSankey } from './TransferSankey';
 
 type ChartDatum = Record<string, any>;
 
@@ -69,6 +73,7 @@ export type HiddenLegendSeries = Record<LegendGroup, Record<string, boolean>>;
 
 type GraphsAnalyticsSectionsProps = {
   baseCurrency: string;
+  currencies: string[];
   cashFlowEnabled: boolean;
   capitalReturnSummary?: CapitalReturnSummary;
   activeCurrencies: string[];
@@ -78,12 +83,14 @@ type GraphsAnalyticsSectionsProps = {
   chartColors: string[];
   cashFlowMonthlyData: ChartDatum[];
   cashFlowEventsData: ChartDatum[];
+  transferRoutes: TransferRoute[];
   currencyDistributionData: ChartDatum[];
   currencyRatesData: ChartDatum[];
   decompositionData: ChartDatum[];
   hiddenSeries: HiddenLegendSeries;
   netWorthData: ChartDatum[];
   incomeMultiplePoints: IncomeMultiplePoint[];
+  latestSnapshot?: ParsedSnapshot;
   hasFlowEntries: boolean;
   orgTrendData: ChartDatum[];
   organizationCurrencyBreakdown: OrganizationCurrencyBreakdown[];
@@ -322,10 +329,12 @@ const IncomeMultipleTooltip = ({ active, label, points, baseCurrency }: {
   );
 };
 
-const IncomeMultipleCard = ({ points, baseCurrency, hasFlowEntries }: {
+const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, latestSnapshot }: {
   points: IncomeMultiplePoint[];
   baseCurrency: string;
+  currencies: string[];
   hasFlowEntries: boolean;
+  latestSnapshot?: ParsedSnapshot;
 }) => {
   const latest = points.at(-1);
   const hasValue = points.some(point => point.multiple !== null);
@@ -333,18 +342,23 @@ const IncomeMultipleCard = ({ points, baseCurrency, hasFlowEntries }: {
 
   return (
     <ChartCard panel={false} icon={<LineChartIcon size={16} style={{ color: '#60a5fa' }} />} help={help}
-      title="Net worth in monthly incomes" style={{ height: 'auto', minHeight: '320px' }}>
-      {!hasFlowEntries ? (
-        <div style={{ margin: 'auto 0', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-          No Cash Flow entries yet. <Link to="/flow">Open Cash Flow</Link> to record income.
-        </div>
-      ) : (
-        <>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '8px 4px', marginBottom: '12px', minWidth: 0, fontSize: '13px' }}>
+      title="Net worth in monthly incomes" style={{ height: 'auto', minHeight: '320px', gridColumn: '1 / -1' }}>
+      <div className="income-multiple-summary">
+        {hasFlowEntries ? (
+          <div className="income-multiple-current">
             <strong style={{ overflowWrap: 'anywhere' }}>{latest?.multiple == null ? '—' : formatIncomeMultiple(latest.multiple)}</strong>
             {latest?.averageIncome != null && <span>Average income {formatMoney(latest.averageIncome, baseCurrency)} · {incomeMonthCount(latest.windowMonths)}</span>}
             {latest?.shortHistory && <span style={{ color: 'var(--text-secondary)' }}>Based on {incomeMonthCount(latest.windowMonths)}</span>}
           </div>
+        ) : (
+          <div style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+            No Cash Flow entries yet. <Link to="/flow">Open Cash Flow</Link> to record income.
+          </div>
+        )}
+        <ExpectedMonthlySpending netWorth={latest?.netWorth ?? null} baseCurrency={baseCurrency} currencies={currencies} snapshot={latestSnapshot} />
+      </div>
+      {hasFlowEntries && (
+        <>
           {latest?.multiple === null && <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' }}>
             {latest.issues.map(incomeIssueText).join(' · ')}
           </div>}
@@ -523,6 +537,7 @@ const CollapsibleSection = ({ children, contentStyle, help, icon, title }: Colla
 
 export function GraphsAnalyticsSections({
   baseCurrency,
+  currencies,
   cashFlowEnabled,
   capitalReturnSummary,
   activeCurrencies,
@@ -532,12 +547,14 @@ export function GraphsAnalyticsSections({
   chartColors,
   cashFlowMonthlyData,
   cashFlowEventsData,
+  transferRoutes,
   currencyDistributionData,
   currencyRatesData,
   decompositionData,
   hiddenSeries,
   netWorthData,
   incomeMultiplePoints,
+  latestSnapshot,
   hasFlowEntries,
   orgTrendData,
   organizationCurrencyBreakdown,
@@ -1210,9 +1227,10 @@ export function GraphsAnalyticsSections({
                 />
                 <Tooltip content={<OrgCustomTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
                 <Legend onClick={(event) => handleLegendClickSmart('organizations', event, allOrganizations)} wrapperStyle={LEGEND_STYLE} />
-                {allOrganizations.map((orgName, idx) => (
-                  <Area key={orgName} type="monotone" dataKey={orgName} stackId="1" stroke={chartColors[idx % chartColors.length]} fill={chartColors[idx % chartColors.length]} fillOpacity={0.4} hide={hiddenSeries.organizations[orgName]} />
-                ))}
+                {allOrganizations.map((orgName, index) => {
+                  const color = chartColors[index % chartColors.length];
+                  return <Area key={orgName} type="monotone" dataKey={orgName} stackId="1" stroke={color} fill={color} fillOpacity={0.4} hide={hiddenSeries.organizations[orgName]} />;
+                })}
               </AreaChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -1275,7 +1293,7 @@ export function GraphsAnalyticsSections({
         <CollapsibleSection
           icon={<ArrowLeftRight size={16} style={{ color: '#3b82f6' }} />}
           title="Cash Flow"
-          help={`Shows recorded external Cash Flow converted to ${baseCurrency} with each month's snapshot rates. Internal transfers are excluded from income, spending, savings rate, and event analysis.`}
+          help={`Shows recorded Cash Flow and internal transfers using ${baseCurrency} at each month's snapshot rates. Income, spending, savings rate, and events reflect external movements.`}
           contentStyle={{ ...GRID_2, padding: '20px' }}
         >
             <ChartCard
@@ -1292,9 +1310,9 @@ export function GraphsAnalyticsSections({
                   <YAxis stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
                   <Tooltip content={<SimpleGraphTooltip formatter={(value, name) => [formatMoney(Number(value), baseCurrency), name]} />} />
                   <Legend wrapperStyle={LEGEND_STYLE} />
-                  <Bar dataKey="After-tax income" fill="#10b981" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Spending" fill="#ef4444" radius={[0, 0, 4, 4]} />
-                  <Line type="monotone" dataKey="Net saved" stroke="#60a5fa" strokeWidth={3} dot={{ r: 3, fill: 'var(--bg-color)', strokeWidth: 2 }} />
+                  <Bar dataKey="After-tax income" fill="var(--cash-flow-income)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Spending" fill="var(--cash-flow-spending)" radius={[0, 0, 4, 4]} />
+                  <Line type="monotone" dataKey="Net saved" stroke="var(--brand-solid)" strokeWidth={3} dot={{ r: 3, fill: 'var(--bg-color)', strokeWidth: 2 }} />
                 </BarChart>
               </ResponsiveContainer>
             </ChartCard>
@@ -1314,19 +1332,19 @@ export function GraphsAnalyticsSections({
                   <Tooltip content={<SimpleGraphTooltip formatter={(value, name) => [`${Number(value).toFixed(1)}%`, name]} />} />
                   <Legend wrapperStyle={LEGEND_STYLE} />
                   <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.55)" />
-                  <Bar dataKey="Savings rate" fill="#10b981" radius={[4, 4, 0, 0]}>
+                  <Bar dataKey="Savings rate" fill="var(--cash-flow-income)" radius={[4, 4, 0, 0]}>
                     {cashFlowMonthlyData.map(point => (
-                      <Cell key={point.month} fill={Number(point['Savings rate']) >= 0 ? '#10b981' : '#ef4444'} />
+                      <Cell key={point.month} fill={Number(point['Savings rate']) >= 0 ? 'var(--cash-flow-income)' : 'var(--cash-flow-spending)'} />
                     ))}
                   </Bar>
-                  <Line type="monotone" dataKey="3M average" stroke="#60a5fa" strokeWidth={3} connectNulls dot={{ r: 3, fill: 'var(--bg-color)', strokeWidth: 2 }} />
+                  <Line type="monotone" dataKey="3M average" stroke="var(--brand-solid)" strokeWidth={3} connectNulls dot={{ r: 3, fill: 'var(--bg-color)', strokeWidth: 2 }} />
                 </BarChart>
               </ResponsiveContainer>
             </ChartCard>
 
             <ChartCard
               panel={false}
-              icon={<Activity size={16} style={{ color: '#a78bfa' }} />}
+              icon={<Activity size={16} style={{ color: 'var(--brand-accent)' }} />}
               help={`Shows every external movement in the selected period. Incoming events are green and above zero; spending is red and below zero. Bubble size reflects the amount. Incoming points use the after-tax value, while the tooltip also shows gross incoming and tax. Internal transfers are excluded.`}
               title={<>Cash Flow Events ({baseCurrency})</>}
               style={{ height: '380px', gridColumn: '1 / -1' }}
@@ -1339,27 +1357,29 @@ export function GraphsAnalyticsSections({
                   <ZAxis type="number" dataKey="magnitude" range={[70, 520]} />
                   <Tooltip content={<CashFlowEventTooltip baseCurrency={baseCurrency} />} cursor={{ strokeDasharray: '3 3' }} />
                   <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.55)" />
-                  <Scatter data={cashFlowEventsData} name="Cash Flow event" fill="#10b981">
+                  <Scatter data={cashFlowEventsData} name="Cash Flow event" fill="var(--cash-flow-income)">
                     {cashFlowEventsData.map(point => <Cell key={point.id} fill={point.fill} />)}
                   </Scatter>
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
-        </CollapsibleSection>
-      )}
+            <ChartCard
+              panel={false}
+              icon={<ArrowLeftRight size={16} style={{ color: '#3b82f6' }} />}
+              help={`Each ribbon groups transfers from one account to a receiving account and currency. Its width reflects the amount sent in ${baseCurrency}, using the snapshot rate for each transfer month.`}
+              title={<>Internal Transfers ({baseCurrency})</>}
+              style={{ height: 'auto', gridColumn: '1 / -1' }}
+            >
+              <TransferSankey routes={transferRoutes} baseCurrency={baseCurrency} />
+            </ChartCard>
 
-      {cashFlowEnabled && (
-        <CollapsibleSection
-          icon={<LineChartIcon size={16} style={{ color: '#60a5fa' }} />}
-          title="Experimental"
-          help="Exploratory analytics based on recorded Cash Flow and monthly snapshots."
-          contentStyle={{ padding: '20px' }}
-        >
-          <IncomeMultipleCard
-            points={incomeMultiplePoints}
-            baseCurrency={baseCurrency}
-            hasFlowEntries={hasFlowEntries}
-          />
+            <IncomeMultipleCard
+              points={incomeMultiplePoints}
+              baseCurrency={baseCurrency}
+              currencies={currencies}
+              hasFlowEntries={hasFlowEntries}
+              latestSnapshot={latestSnapshot}
+            />
         </CollapsibleSection>
       )}
 

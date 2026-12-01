@@ -1,6 +1,6 @@
 import type { FlowEntry, ParsedSnapshot } from '../types';
 import { calculateFlowTax } from './cashFlow.ts';
-import { convertAmount, inferRateReferenceCurrency, monthsBetween } from './finance.ts';
+import { convertHistoricalAmount, monthsBetween } from './finance.ts';
 
 export type IncomeMultipleIssue = {
   kind: 'no_history' | 'missing_cash_flow' | 'missing_snapshot' | 'missing_income_snapshot' | 'missing_income_rate' | 'missing_net_worth_rate' | 'zero_average';
@@ -27,18 +27,6 @@ const monthIndex = (month: string) => {
 };
 
 const monthAt = (index: number) => `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, '0')}`;
-
-/** Only the stored reference currency may have an implicit rate of 1. */
-const convertHistoricalAmount = (amount: number, from: string, to: string, snapshot?: ParsedSnapshot) => {
-  if (from === to) return amount;
-  if (!snapshot) return NaN;
-  const rates = snapshot.data.sourceRates || snapshot.data.rates;
-  const reference = inferRateReferenceCurrency(rates);
-  return [from, to].every(currency => {
-    const rate = rates[currency] === undefined && currency === reference ? 1 : Number(rates[currency]);
-    return Number.isFinite(rate) && rate > 0;
-  }) ? convertAmount(amount, from, to, rates) : NaN;
-};
 
 export function calculateNetWorthIncome(
   snapshots: ParsedSnapshot[],

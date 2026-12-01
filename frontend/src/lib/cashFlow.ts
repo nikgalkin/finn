@@ -1,4 +1,5 @@
-import type { FlowEntry, SnapshotTiming } from '../types';
+import type { FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
+import { convertHistoricalAmount } from './finance.ts';
 import { snapshotFlowPeriod } from './snapshotMonth.ts';
 
 export const flowsBetweenSnapshots = (
@@ -35,6 +36,50 @@ type FlowCurrencySummary = {
 };
 
 export type FlowSummary = Array<[string, FlowCurrencySummary]>;
+
+export type TransferEndpoint = { account: string; currency: string };
+
+export type TransferRoute = {
+  fromAccount: string;
+  to: TransferEndpoint;
+  value: number;
+  sentByCurrency: Map<string, number>;
+  received: number;
+  count: number;
+  missingRateCount: number;
+};
+
+export function summarizeTransferRoutes(
+  entries: FlowEntry[],
+  snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>,
+  baseCurrency: string,
+  startMonth: string,
+  endMonth: string
+): TransferRoute[] {
+  const routes = new Map<string, TransferRoute>();
+  for (const entry of entries) {
+    if (entry.entryType !== 'transfer' || (startMonth && entry.month < startMonth) || (endMonth && entry.month > endMonth)) continue;
+
+    const { account, currency, toAccount, toCurrency } = entry;
+    const key = JSON.stringify([account, toAccount, toCurrency]);
+    let route = routes.get(key);
+    if (!route) {
+      route = {
+        fromAccount: account, to: { account: toAccount, currency: toCurrency },
+        value: 0, sentByCurrency: new Map(), received: 0, count: 0, missingRateCount: 0
+      };
+      routes.set(key, route);
+    }
+
+    const value = convertHistoricalAmount(entry.amount, currency, baseCurrency, snapshotsByMonth.get(entry.month));
+    if (Number.isFinite(value) && value > 0) route.value += value;
+    else route.missingRateCount += 1;
+    route.sentByCurrency.set(currency, (route.sentByCurrency.get(currency) ?? 0) + entry.amount);
+    route.received += entry.toAmount;
+    route.count += 1;
+  }
+  return [...routes.values()].sort((left, right) => right.value - left.value);
+}
 
 export const calculateFlowTax = (
   entry: Pick<FlowEntry, 'entryType' | 'direction' | 'amount' | 'taxRate'>

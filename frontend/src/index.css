@@ -21,6 +21,8 @@
   --danger: rgb(var(--danger-rgb));
   --success: rgb(var(--success-rgb));
   --warning: rgb(var(--warning-rgb));
+  --cash-flow-income: #10b981;
+  --cash-flow-spending: #ef4444;
   --diff-positive: rgba(18, 192, 82, 0.85);
   --diff-negative: rgba(214, 60, 60, 0.925);
   --page-background-image: radial-gradient(circle at 50% -20%, #1e3a8a 0%, var(--bg-color) 40%);
@@ -91,6 +93,61 @@ a { color: var(--accent); text-decoration: none; }
 
 .graphs-chart-card:hover,
 .graphs-chart-card:focus-within { z-index: 1; }
+
+.income-multiple-summary,
+.income-multiple-current,
+.expected-monthly-spending {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.income-multiple-summary {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.income-multiple-current { align-items: baseline; gap: 8px 4px; }
+.expected-monthly-spending { align-items: center; gap: 6px 8px; }
+.expected-monthly-spending label { color: var(--text-secondary); }
+.expected-monthly-spending > .quick-hover-anchor { width: auto; }
+
+.expected-monthly-spending-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.expected-monthly-spending-controls > .quick-hover-anchor { flex: 0 0 96px; width: 96px; }
+.expected-monthly-spending-amount { display: flex; align-items: center; gap: 6px; }
+.expected-monthly-spending-amount > .input {
+  width: 96px;
+  height: 28px;
+  padding: 3px 8px;
+  font: inherit;
+  text-align: right;
+}
+.expected-monthly-spending-amount .app-select-trigger { padding: 3px 7px; gap: 4px; }
+.expected-monthly-spending output {
+  display: block;
+  overflow: hidden;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-sankey-ribbon {
+  fill-opacity: 0.58;
+  transition: fill-opacity 180ms ease-out;
+}
+.transfer-sankey-ribbon[data-emphasis="active"] { fill-opacity: 0.9; }
+.transfer-sankey-ribbon[data-emphasis="muted"] { fill-opacity: 0.14; }
+
+.transfer-sankey-note {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
 
 .recharts-tooltip-wrapper { z-index: 1; }
 
@@ -6977,7 +7034,8 @@ main > .page-loader { animation: none; }
   .tool-modal { animation: none; }
 
   .snapshot-diff-switch,
-  .snapshot-diff-switch i { transition: none; }
+  .snapshot-diff-switch i,
+  .transfer-sankey-ribbon { transition: none; }
 
   .dashboard-comment-dot-halo { display: none; }
 

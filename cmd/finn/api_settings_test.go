@@ -19,7 +19,7 @@ func TestSettingsWithDefaultsAddsMissingLists(t *testing.T) {
 	if !reflect.DeepEqual(settings["currencies"], []any{"RUB", "USD", "EUR", "UZS"}) {
 		t.Fatalf("currencies = %#v", settings["currencies"])
 	}
-	if !reflect.DeepEqual(settings["tags"], []any{"deposit", "cash", "stocks", "checking"}) {
+	if !reflect.DeepEqual(settings["tags"], []any{"deposit", "cash", "stocks", "checking", "debt"}) {
 		t.Fatalf("tags = %#v", settings["tags"])
 	}
 	cashFlow, ok := settings["cashFlow"].(map[string]any)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTreeDiffData } from '../src/lib/snapshotDiff.ts';
+import { buildTreeDiffData, stepSnapshotDiffPeriod } from '../src/lib/snapshotDiff.ts';
 import type { Balance, ParsedSnapshot } from '../src/types.ts';
 
 const snapshot = (month: string, balances: Balance[], orgName = 'T-Bank'): ParsedSnapshot => ({
@@ -17,6 +17,32 @@ const balanceOf = (tree: ReturnType<typeof buildTreeDiffData>, currency: string)
   assert.ok(balance, `no ${currency} row in the diff`);
   return balance;
 };
+
+test('steps both diff endpoints across saved snapshots and preserves a wider comparison', () => {
+  const months = ['2026-01', '2026-03', '2026-06', '2026-07', '2026-10'];
+  assert.deepEqual(stepSnapshotDiffPeriod(months, '2026-03', '2026-01', 1), {
+    currentMonth: '2026-06', previousMonth: '2026-03'
+  });
+  assert.deepEqual(stepSnapshotDiffPeriod(months, '2026-07', '2026-03', 1), {
+    currentMonth: '2026-10', previousMonth: '2026-06'
+  });
+  assert.deepEqual(stepSnapshotDiffPeriod(months, '2026-10', '2026-06', -1), {
+    currentMonth: '2026-07', previousMonth: '2026-03'
+  });
+  assert.equal(stepSnapshotDiffPeriod(months, '2026-06', '2026-01', -1), null);
+  assert.equal(stepSnapshotDiffPeriod(months, '2026-10', '2026-06', 1), null);
+});
+
+test('steps into and out of the oldest snapshot without a baseline', () => {
+  const months = ['2026-01', '2026-03'];
+  assert.deepEqual(stepSnapshotDiffPeriod(months, '2026-03', '2026-01', -1), {
+    currentMonth: '2026-01', previousMonth: ''
+  });
+  assert.deepEqual(stepSnapshotDiffPeriod(months, '2026-01', undefined, 1), {
+    currentMonth: '2026-03', previousMonth: '2026-01'
+  });
+  assert.equal(stepSnapshotDiffPeriod(months, '2026-01', undefined, -1), null);
+});
 
 test('keeps a single balance per currency untouched', () => {
   const tree = buildTreeDiffData(
