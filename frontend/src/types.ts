@@ -61,6 +61,7 @@ export type SnapshotTiming = 'start' | 'end';
 
 export type CashFlowSettings = {
   enabled: boolean;
+  applyToSnapshot?: boolean;
   sources: string[];
   taxRates: Record<string, number>;
   categories: string[];
