@@ -211,45 +211,13 @@ func TestRawBackupKeyOnlyAcceptsGeneratedKeys(t *testing.T) {
 
 func newBackupTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`
-		CREATE TABLE snapshots (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT UNIQUE NOT NULL,
-			data TEXT NOT NULL,
-			duration_seconds INTEGER DEFAULT 0
-		);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE flow_entries (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT NOT NULL,
-			entry_type TEXT NOT NULL DEFAULT 'external',
-			direction TEXT NOT NULL,
-			counterparty TEXT NOT NULL,
-			account TEXT NOT NULL DEFAULT '',
-			tag TEXT NOT NULL DEFAULT '',
-			currency TEXT NOT NULL,
-			amount REAL NOT NULL,
-			tax_rate REAL NOT NULL DEFAULT 0,
-			category TEXT NOT NULL DEFAULT '',
-			comment TEXT NOT NULL DEFAULT '',
-			to_account TEXT NOT NULL DEFAULT '',
-			to_tag TEXT NOT NULL DEFAULT '',
-			to_currency TEXT NOT NULL DEFAULT '',
-			to_amount REAL NOT NULL DEFAULT 0
-		);
+	db := newMigratedTestDB(t, ":memory:")
+	if _, err := db.Exec(`
 		INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2026-01', '{"value":1}', 10);
 		INSERT INTO settings (key, value) VALUES ('master_data', '{}');
-	`)
-	if err != nil {
-		db.Close()
+	`); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
 	return db
 }
 

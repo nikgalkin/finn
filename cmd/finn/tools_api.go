@@ -392,35 +392,16 @@ type portableSetting struct {
 	Value any    `json:"value"`
 }
 
-type portableFlowEntry struct {
-	ID           int64   `json:"id"`
-	Month        string  `json:"month"`
-	EntryType    string  `json:"entryType"`
-	Direction    string  `json:"direction"`
-	Counterparty string  `json:"counterparty"`
-	Account      string  `json:"account"`
-	Tag          string  `json:"tag"`
-	Currency     string  `json:"currency"`
-	Amount       float64 `json:"amount"`
-	TaxRate      float64 `json:"taxRate"`
-	Category     string  `json:"category"`
-	Comment      string  `json:"comment"`
-	ToAccount    string  `json:"toAccount"`
-	ToTag        string  `json:"toTag"`
-	ToCurrency   string  `json:"toCurrency"`
-	ToAmount     float64 `json:"toAmount"`
-}
-
 type portableExport struct {
-	Format        string              `json:"format"`
-	FormatVersion int                 `json:"formatVersion"`
-	FinnVersion   string              `json:"finnVersion"`
-	ExportedAt    time.Time           `json:"exportedAt"`
-	FromMonth     string              `json:"fromMonth,omitempty"`
-	ToMonth       string              `json:"toMonth,omitempty"`
-	Snapshots     []portableSnapshot  `json:"snapshots,omitempty"`
-	Settings      []portableSetting   `json:"settings,omitempty"`
-	CashFlow      []portableFlowEntry `json:"cashFlow,omitempty"`
+	Format        string             `json:"format"`
+	FormatVersion int                `json:"formatVersion"`
+	FinnVersion   string             `json:"finnVersion"`
+	ExportedAt    time.Time          `json:"exportedAt"`
+	FromMonth     string             `json:"fromMonth,omitempty"`
+	ToMonth       string             `json:"toMonth,omitempty"`
+	Snapshots     []portableSnapshot `json:"snapshots,omitempty"`
+	Settings      []portableSetting  `json:"settings,omitempty"`
+	CashFlow      []FlowEntry        `json:"cashFlow,omitempty"`
 }
 
 func exportMonthClause(fromMonth, toMonth string) (string, []any) {
@@ -484,32 +465,6 @@ func loadPortableSettings(db *sql.DB) ([]portableSetting, error) {
 	return result, rows.Err()
 }
 
-func loadPortableFlow(db *sql.DB, fromMonth, toMonth string) ([]portableFlowEntry, error) {
-	clause, args := exportMonthClause(fromMonth, toMonth)
-	rows, err := db.Query(`
-		SELECT id, month, entry_type, direction, counterparty, account, tag, currency,
-		       amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount
-		FROM flow_entries`+clause+" ORDER BY month, id", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make([]portableFlowEntry, 0)
-	for rows.Next() {
-		var row portableFlowEntry
-		if err := rows.Scan(
-			&row.ID, &row.Month, &row.EntryType, &row.Direction, &row.Counterparty,
-			&row.Account, &row.Tag, &row.Currency, &row.Amount, &row.TaxRate,
-			&row.Category, &row.Comment, &row.ToAccount, &row.ToTag,
-			&row.ToCurrency, &row.ToAmount,
-		); err != nil {
-			return nil, err
-		}
-		result = append(result, row)
-	}
-	return result, rows.Err()
-}
-
 func buildPortableExport(db *sql.DB, request exportRequest) (portableExport, error) {
 	result := portableExport{
 		Format:        "finn-portable-export",
@@ -533,7 +488,7 @@ func buildPortableExport(db *sql.DB, request exportRequest) (portableExport, err
 		}
 	}
 	if request.IncludeCashFlow {
-		result.CashFlow, err = loadPortableFlow(db, request.FromMonth, request.ToMonth)
+		result.CashFlow, err = readFlowEntriesInRange(db, request.FromMonth, request.ToMonth)
 		if err != nil {
 			return result, err
 		}

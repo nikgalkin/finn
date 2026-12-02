@@ -38,42 +38,7 @@ func TestDefaultLocalAIIsDisabled(t *testing.T) {
 
 func newAITestDB(t *testing.T, baseURL string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`
-		CREATE TABLE snapshots (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT UNIQUE NOT NULL,
-			data TEXT NOT NULL,
-			duration_seconds INTEGER DEFAULT 0
-		);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE flow_entries (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT NOT NULL,
-			entry_type TEXT NOT NULL DEFAULT 'external',
-			direction TEXT NOT NULL,
-			counterparty TEXT NOT NULL DEFAULT '',
-			account TEXT NOT NULL DEFAULT '',
-			tag TEXT NOT NULL DEFAULT '',
-			currency TEXT NOT NULL,
-			amount REAL NOT NULL,
-			tax_rate REAL NOT NULL DEFAULT 0,
-			category TEXT NOT NULL DEFAULT '',
-			comment TEXT NOT NULL DEFAULT '',
-			to_account TEXT NOT NULL DEFAULT '',
-			to_tag TEXT NOT NULL DEFAULT '',
-			to_currency TEXT NOT NULL DEFAULT '',
-			to_amount REAL NOT NULL DEFAULT 0
-		);
-	`)
-	if err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
+	db := newMigratedTestDB(t, ":memory:")
 	masterSettings, err := json.Marshal(map[string]any{
 		"baseCurrency":      "RUB",
 		"secondaryCurrency": "USD",
@@ -87,12 +52,10 @@ func newAITestDB(t *testing.T, baseURL string) *sql.DB {
 		},
 	})
 	if err != nil {
-		db.Close()
 		t.Fatal(err)
 	}
 	_, err = db.Exec("INSERT INTO settings (key, value) VALUES ('master_data', ?)", string(masterSettings))
 	if err != nil {
-		db.Close()
 		t.Fatal(err)
 	}
 	snapshots := []struct {
@@ -110,7 +73,6 @@ func newAITestDB(t *testing.T, baseURL string) *sql.DB {
 	}
 	for _, snapshot := range snapshots {
 		if _, err := db.Exec("INSERT INTO snapshots (month, data, duration_seconds) VALUES (?, ?, 60)", snapshot.month, snapshot.data); err != nil {
-			db.Close()
 			t.Fatal(err)
 		}
 	}
@@ -133,11 +95,9 @@ func newAITestDB(t *testing.T, baseURL string) *sql.DB {
 		`, flow.month, flow.entryType, flow.direction, flow.counterparty, flow.account,
 			flow.currency, flow.amount, flow.taxRate, flow.category, flow.comment,
 			flow.toAccount, flow.toCurrency, flow.toAmount); err != nil {
-			db.Close()
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { db.Close() })
 	return db
 }
 
@@ -286,6 +246,24 @@ func TestDeriveAISnapshotValuesRatesQuotedInAnotherCurrency(t *testing.T) {
 	metrics := deriveAISnapshot(data, "USD", "")
 	if math.Abs(metrics.TotalBase-1000.0*100.0/90.0) > 1e-3 {
 		t.Fatalf("total was not valued in the base currency: %v", metrics.TotalBase)
+	}
+}
+
+func TestAIKeepsImplicitRUBQuoteWhenSwitchingToUSD(t *testing.T) {
+	data := aiSnapshotData{
+		Rates: map[string]any{"USD": 90.0, "EUR": 100.0},
+		Organizations: []aiOrganization{{
+			Name:     "Bank",
+			Balances: []aiBalance{{Currency: "RUB", Amount: 9000.0}},
+		}},
+	}
+	data.Rates = normalizeAIRates(data.Rates, "USD")
+	if err := validateAISnapshotRates(data, "USD", "RUB"); err != nil {
+		t.Fatal(err)
+	}
+	metrics := deriveAISnapshot(data, "USD", "RUB")
+	if metrics.TotalBase != 100 || metrics.TotalSecondary == nil || *metrics.TotalSecondary != 9000 {
+		t.Fatalf("historical RUB balance was valued incorrectly: %+v", metrics)
 	}
 }
 

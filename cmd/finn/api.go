@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/ncruces/go-sqlite3"
 )
 
 var (
@@ -56,6 +59,10 @@ type SnapshotRequest struct {
 	Month           string `json:"month" binding:"required"`
 	Data            string `json:"data" binding:"required"`
 	DurationSeconds int    `json:"duration_seconds"`
+}
+
+func snapshotRevision(id int64, durationSeconds int, data string) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", id, durationSeconds, data)))
 }
 
 // isLoopbackOrigin reports whether a browser Origin header belongs to this
@@ -179,10 +186,10 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 
 	api.GET("/snapshots/:month", func(c *gin.Context) {
 		month := c.Param("month")
-		var id int
+		var id int64
 		var data string
 		var durationSeconds int
-		err := db.QueryRow("SELECT id, data, duration_seconds FROM snapshots WHERE month = ?", month).Scan(&id, &data, &durationSeconds)
+		err := db.QueryRow("SELECT id, data, coalesce(duration_seconds, 0) FROM snapshots WHERE month = ?", month).Scan(&id, &data, &durationSeconds)
 		if err != nil {
 			if err == sql.ErrNoRows {
 				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
@@ -191,32 +198,63 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			}
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"id": id, "month": month, "data": data, "duration_seconds": durationSeconds})
+		c.JSON(http.StatusOK, gin.H{"id": id, "month": month, "data": data, "duration_seconds": durationSeconds, "revision": snapshotRevision(id, durationSeconds, data)})
 	})
 
 	api.PUT("/snapshots/:month", func(c *gin.Context) {
 		origMonth := c.Param("month")
-		var req SnapshotRequest
+		var req struct {
+			SnapshotRequest
+			ExpectedRevision string `json:"expectedRevision" binding:"required"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
 
-		// Валидация времени (не может быть отрицательным)
-		if req.DurationSeconds < 0 {
-			req.DurationSeconds = 0
+		conflict := func() {
+			c.JSON(http.StatusConflict, gin.H{"error": "The saved snapshot changed while you were editing. Your draft is still open.", "code": "snapshot_changed"})
 		}
-
-		if req.Month != origMonth {
-			var exists int
-			db.QueryRow("SELECT COUNT(*) FROM snapshots WHERE month = ?", req.Month).Scan(&exists)
-			if exists > 0 {
-				c.JSON(http.StatusConflict, gin.H{"error": "snapshot with this month already exists"})
-				return
-			}
+		missing := func() {
+			c.JSON(http.StatusConflict, gin.H{"error": "The original snapshot no longer exists. Choose a month and save the draft as a new snapshot.", "code": "snapshot_missing"})
 		}
-		_, err := db.Exec("UPDATE snapshots SET month=?, data=?, duration_seconds=? WHERE month=?", req.Month, req.Data, req.DurationSeconds, origMonth)
+		ctx := c.Request.Context()
+		var id int64
+		var data string
+		var durationSeconds int
+		err := db.QueryRowContext(ctx, "SELECT id, data, coalesce(duration_seconds, 0) FROM snapshots WHERE month = ?", origMonth).Scan(&id, &data, &durationSeconds)
+		if err == sql.ErrNoRows {
+			missing()
+			return
+		}
 		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if req.ExpectedRevision != snapshotRevision(id, durationSeconds, data) {
+			conflict()
+			return
+		}
+		err = db.QueryRowContext(ctx, `UPDATE snapshots SET month = ?, data = ?, duration_seconds = ?
+			WHERE id = ? AND month = ? AND data = ? AND coalesce(duration_seconds, 0) = ? RETURNING id`,
+			req.Month, req.Data, max(req.DurationSeconds, 0), id, origMonth, data, durationSeconds).Scan(&id)
+		switch {
+		case err == sql.ErrNoRows:
+			var exists bool
+			err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM snapshots WHERE month = ?)", origMonth).Scan(&exists)
+			switch {
+			case err != nil:
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			case exists:
+				conflict()
+			default:
+				missing()
+			}
+			return
+		case errors.Is(err, sqlite3.CONSTRAINT_UNIQUE):
+			c.JSON(http.StatusConflict, gin.H{"error": "A snapshot for the requested month already exists."})
+			return
+		case err != nil:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -230,19 +268,11 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			return
 		}
 
-		// Валидация времени
-		if req.DurationSeconds < 0 {
-			req.DurationSeconds = 0
-		}
-
-		var exists int
-		db.QueryRow("SELECT COUNT(*) FROM snapshots WHERE month = ?", req.Month).Scan(&exists)
-		if exists > 0 {
+		_, err := db.ExecContext(c.Request.Context(), "INSERT INTO snapshots (month, data, duration_seconds) VALUES (?, ?, ?)", req.Month, req.Data, max(req.DurationSeconds, 0))
+		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 			c.JSON(http.StatusConflict, gin.H{"error": "snapshot for this month already exists"})
 			return
 		}
-
-		_, err := db.Exec("INSERT INTO snapshots (month, data, duration_seconds) VALUES (?, ?, ?)", req.Month, req.Data, req.DurationSeconds)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return

@@ -11,21 +11,78 @@ export const flowsBetweenSnapshots = (
 
 export type FlowPeriodSeed = Omit<FlowEntry, 'id' | 'month'>;
 
+export type FlowJournalUpdate = { entries: FlowEntry[]; month?: string };
+
+export const sortFlowEntries = (entries: FlowEntry[]) => [...entries].sort((left, right) => (
+  right.month.localeCompare(left.month) || right.id - left.id
+));
+
+export const updateFlowJournal = (previous: FlowEntry[], { entries, month }: FlowJournalUpdate) => month === undefined
+  ? entries
+  : [...previous.filter(entry => entry.month !== month), ...entries];
+
 export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmount'> & {
   clientID: string;
   id?: number;
+  reviewRecovered?: true;
   amount: number | string;
   taxRate: number | string;
   toAmount: number | string;
 };
 
-export const serializeFlowPeriodEntries = (drafts: FlowPeriodDraft[]) => drafts
-  .map(({ clientID: _clientID, ...draft }) => ({
+export const withFlowEntryDefaults = (entry: FlowEntry): FlowEntry => ({
+  ...entry,
+  entryType: entry.entryType || 'external',
+  account: entry.account || '',
+  tag: entry.tag || '',
+  taxRate: entry.taxRate || 0,
+  toAccount: entry.toAccount || '',
+  toTag: entry.toTag || '',
+  toCurrency: entry.toCurrency || '',
+  toAmount: entry.toAmount || 0
+});
+
+export const flowEntryToPeriodDraft = (entry: FlowEntry): FlowPeriodDraft => {
+  const { month: _month, ...draft } = withFlowEntryDefaults(entry);
+  return {
     ...draft,
-    amount: Number(draft.amount),
-    taxRate: draft.entryType === 'external' && draft.direction === 'in' ? Number(draft.taxRate) : 0,
-    toAmount: Number(draft.toAmount || 0)
-  }));
+    clientID: `entry-${draft.id}`,
+    amount: String(draft.amount),
+    toCurrency: draft.toCurrency || draft.currency,
+    toAmount: draft.toAmount ? String(draft.toAmount) : ''
+  };
+};
+
+export function normalizeFlowMovement(entry: FlowPeriodSeed): FlowPeriodSeed {
+  const entryType = (entry.entryType.trim().toLowerCase() || 'external') as FlowEntry['entryType'];
+  const transfer = entryType === 'transfer';
+  const direction = transfer ? 'out' : entry.direction.trim().toLowerCase() as FlowEntry['direction'];
+  return {
+    entryType,
+    direction,
+    counterparty: transfer ? '' : entry.counterparty.trim(),
+    account: entry.account.trim(),
+    tag: entry.tag.trim(),
+    currency: entry.currency.trim().toUpperCase(),
+    amount: entry.amount,
+    taxRate: direction === 'in' ? entry.taxRate : 0,
+    category: transfer ? '' : entry.category.trim(),
+    comment: entry.comment.trim(),
+    toAccount: transfer ? entry.toAccount.trim() : '',
+    toTag: transfer ? entry.toTag.trim() : '',
+    toCurrency: transfer ? entry.toCurrency.trim().toUpperCase() : '',
+    toAmount: transfer ? entry.toAmount : 0
+  };
+}
+
+export const serializeFlowPeriodEntry = ({ clientID: _clientID, reviewRecovered: _reviewRecovered, ...draft }: FlowPeriodDraft) => ({
+  ...draft,
+  amount: Number(draft.amount),
+  taxRate: draft.entryType === 'external' && draft.direction === 'in' ? Number(draft.taxRate) : 0,
+  toAmount: Number(draft.toAmount || 0)
+});
+
+export const serializeFlowPeriodEntries = (drafts: FlowPeriodDraft[]) => drafts.map(serializeFlowPeriodEntry);
 
 type FlowBalanceReference = Pick<Balance, 'currency' | 'tags'>;
 export type FlowBalanceOrganization = { name: string; balances: readonly FlowBalanceReference[] };

@@ -5,12 +5,8 @@ import { API_URL, getCurrencyColor } from '../types';
 import type { CashFlowSettings, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
-import {
-  UNSAVED_NAVIGATION_REQUEST_EVENT,
-  type UnsavedNavigationRequestDetail
-} from '../lib/unsavedNavigation';
 import { SETTINGS_UPDATED_EVENT, useSettings } from '../hooks/useSettings';
-import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
+import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
 import { ConfirmLeaveModal } from './components/ConfirmLeaveModal';
 import { ArchiveOrganizationModal } from './components/ArchiveOrganizationModal';
 import { AppSelect, type AppSelectOption } from './components/AppSelect';
@@ -191,8 +187,6 @@ const CurrencyField = ({ allowNone, currencies, description, label, onChange, ro
 export default function Settings() {
   const { settings, setSettings, loading } = useSettings();
   const navigate = useNavigate();
-  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [validationIssues, setValidationIssues] = useState<SettingsValidationIssue[]>([]);
   const [validatedCurrencyIndexes, setValidatedCurrencyIndexes] = useState<Set<number>>(() => new Set());
   const [archiveImpact, setArchiveImpact] = useState<ArchiveImpact | null>(null);
@@ -268,56 +262,10 @@ export default function Settings() {
     }
   };
 
-  useEscapeToDashboard({
-    blocked: showLeaveConfirm || validationIssues.length > 0 || archiveImpact !== null,
-    confirmWhen: isDirty,
-    confirmMessage: 'Settings have unsaved changes. Leave without saving?',
-    onConfirmRequired: () => setShowLeaveConfirm(true)
+  const { pendingNavigation, cancelLeave } = useUnsavedNavigation({
+    isDirty,
+    escapeBlocked: validationIssues.length > 0 || archiveImpact !== null
   });
-
-  useEffect(() => {
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!isDirty) return;
-      event.preventDefault();
-      event.returnValue = '';
-    };
-
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isDirty]);
-
-  useEffect(() => {
-    const handleInternalLinkClick = (event: MouseEvent) => {
-      if (!isDirty || showLeaveConfirm || event.defaultPrevented || event.button !== 0) return;
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-
-      const anchor = (event.target as Element | null)?.closest('a[href]') as HTMLAnchorElement | null;
-      if (!anchor || anchor.target === '_blank') return;
-
-      const url = new URL(anchor.href, window.location.href);
-      if (url.origin !== window.location.origin || !url.hash.startsWith('#/')) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      setPendingNavigation(url.hash.slice(1));
-      setShowLeaveConfirm(true);
-    };
-
-    document.addEventListener('click', handleInternalLinkClick, true);
-    return () => document.removeEventListener('click', handleInternalLinkClick, true);
-  }, [isDirty, showLeaveConfirm]);
-
-  useEffect(() => {
-    const handleNavigationRequest = (event: Event) => {
-      const route = (event as CustomEvent<UnsavedNavigationRequestDetail>).detail?.route;
-      if (!route) return;
-      setPendingNavigation(route);
-      setShowLeaveConfirm(true);
-    };
-
-    window.addEventListener(UNSAVED_NAVIGATION_REQUEST_EVENT, handleNavigationRequest);
-    return () => window.removeEventListener(UNSAVED_NAVIGATION_REQUEST_EVENT, handleNavigationRequest);
-  }, []);
 
   const handleSave = () => {
     const issues: SettingsValidationIssue[] = [
@@ -1119,10 +1067,10 @@ export default function Settings() {
           </div>
       </SettingsPanel>
 
-      {showLeaveConfirm && (
+      {pendingNavigation !== null && (
         <ConfirmLeaveModal
           message="Settings have unsaved changes. Leave without saving?"
-          onCancel={() => { setShowLeaveConfirm(false); setPendingNavigation(null); }}
+          onCancel={cancelLeave}
           onConfirm={() => navigate(pendingNavigation || '/')}
         />
       )}

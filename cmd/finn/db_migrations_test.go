@@ -1,35 +1,13 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
 	"math"
 	"testing"
 )
 
 func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { db.Close() })
-
-	_, err = db.Exec(`
-		CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT UNIQUE NOT NULL, data TEXT NOT NULL, duration_seconds INTEGER DEFAULT 0);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	applied, err := runMigrations(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(applied) != 6 {
-		t.Fatalf("applied migrations = %+v, want all six migrations", applied)
-	}
+	db := newMigratedTestDB(t, ":memory:")
 	if err := seedDemo(db); err != nil {
 		t.Fatal(err)
 	}
@@ -132,35 +110,20 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 }
 
 func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
+	db := openTestSQLite(t, ":memory:")
+	if err := createDatabaseBaseSchema(db); err != nil {
 		t.Fatal(err)
 	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { db.Close() })
 
-	_, err = db.Exec(`
-		CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT UNIQUE NOT NULL, data TEXT NOT NULL, duration_seconds INTEGER DEFAULT 0);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+	if _, err := db.Exec(`
 		INSERT INTO settings (key, value) VALUES ('master_data', '{"organizations":[{"name":"Bank","country":"RUS"},{"name":"Broker","country":"USA","archivedAt":"2026-07-01T00:00:00Z"}],"tags":["cash","custom"]}');
 		INSERT INTO snapshots (month, data) VALUES ('2026-01', '{"comment":"keep me","rates":{"RUB":1},"organizations":[{"id":"bank-id","name":"Bank","balances":[]},{"id":"broker-id","name":"Broker","country":"GBR","balances":[]},{"id":"unknown-id","name":"Unknown","balances":[]}]}');
-	`)
-	if err != nil {
+	`); err != nil {
 		t.Fatal(err)
 	}
 
-	applied, err := runMigrations(db)
-	if err != nil {
+	if _, err := runMigrations(db); err != nil {
 		t.Fatal(err)
-	}
-	if len(applied) != 6 {
-		t.Fatalf("applied migrations = %+v, want versions 1 through 6", applied)
-	}
-	for index, migration := range applied {
-		if migration.version != index+1 {
-			t.Fatalf("applied migrations = %+v, want versions 1 through 6", applied)
-		}
 	}
 	var balanceTags string
 	if err := db.QueryRow("SELECT json_extract(value, '$.tags') FROM settings WHERE key = 'master_data'").Scan(&balanceTags); err != nil {
@@ -213,7 +176,7 @@ func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
 		t.Fatalf("entry_type column count = %d, want 1", entryTypeColumnCount)
 	}
 
-	applied, err = runMigrations(db)
+	applied, err := runMigrations(db)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,31 +71,6 @@ func initDB(cfg *Config, isDemo bool) *sql.DB {
 		log.Printf("⚠️  DB: Failed to set PRAGMAs (WAL/busy_timeout): %v\n", err)
 	}
 
-	createTableQuery := `
-	CREATE TABLE IF NOT EXISTS snapshots (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		month TEXT UNIQUE NOT NULL,
-		data TEXT NOT NULL,
-		duration_seconds INTEGER DEFAULT 0
-	);
-		CREATE TABLE IF NOT EXISTS settings (
-			key TEXT PRIMARY KEY,
-			value TEXT NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);
-	`
-	_, err = db.Exec(createTableQuery)
-	if err != nil {
-		log.Fatalf("❌ DB CRITICAL: Migration failed: %v\n", err)
-	}
-
-	// Попытка добавить колонку в старую бд, если она была создана ранее без нее
-	_, _ = db.Exec("ALTER TABLE snapshots ADD COLUMN duration_seconds INTEGER DEFAULT 0")
-
 	appliedMigrations, err := runMigrations(db)
 	if err != nil {
 		log.Fatalf("❌ DB CRITICAL: Migration failed: %v\n", err)
@@ -201,6 +176,27 @@ type appliedMigration struct {
 	name    string
 }
 
+func createDatabaseBaseSchema(db *sql.DB) error {
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS snapshots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			month TEXT UNIQUE NOT NULL,
+			data TEXT NOT NULL,
+			duration_seconds INTEGER DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`)
+	return err
+}
+
 func migrationVersion(name string) (int, error) {
 	separator := strings.IndexByte(name, '_')
 	if separator <= 0 {
@@ -214,6 +210,13 @@ func migrationVersion(name string) (int, error) {
 }
 
 func runMigrations(db *sql.DB) ([]appliedMigration, error) {
+	if err := createDatabaseBaseSchema(db); err != nil {
+		return nil, err
+	}
+
+	// Databases predating the numbered migrations may lack this column.
+	_, _ = db.Exec("ALTER TABLE snapshots ADD COLUMN duration_seconds INTEGER DEFAULT 0")
+
 	entries, err := appassets.MigrationFiles.ReadDir("migrations")
 	if err != nil {
 		return nil, err

@@ -1,13 +1,119 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestSnapshotSaveRejectsStaleDraft(t *testing.T) {
+	_, db := newSnapshotCommentTestRouter(t)
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+	path := "/api/snapshots/2026-08"
+
+	read := func() (data, revision string) {
+		t.Helper()
+		response := toolsRequest(t, router, http.MethodGet, path, nil)
+		var snapshot struct {
+			Data     string `json:"data"`
+			Revision string `json:"revision"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil || response.Code != http.StatusOK || snapshot.Revision == "" {
+			t.Fatalf("could not load snapshot revision: %d %s (%v)", response.Code, response.Body, err)
+		}
+		return snapshot.Data, snapshot.Revision
+	}
+
+	before, revision := read()
+	patched := toolsRequest(t, router, http.MethodPatch, path+"/balances", gin.H{
+		"snapshotID": 1, "expectedData": before,
+		"amounts": []gin.H{{"organizationIndex": 0, "balanceIndex": 0, "amount": 125}},
+	})
+	if patched.Code != http.StatusOK {
+		t.Fatalf("balance update = %d: %s", patched.Code, patched.Body)
+	}
+
+	body := gin.H{
+		"month": "2026-08", "data": strings.Replace(before, "Month note", "Edited note", 1),
+		"duration_seconds": 124, "expectedRevision": revision,
+	}
+	stale := toolsRequest(t, router, http.MethodPut, path, body)
+	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "snapshot_changed") {
+		t.Fatalf("stale save = %d: %s", stale.Code, stale.Body)
+	}
+	latest, latestRevision := read()
+	if latestRevision == revision || !strings.Contains(latest, `"amount":125`) || strings.Contains(latest, "Edited note") {
+		t.Fatalf("balance update was lost: %s", latest)
+	}
+
+	body["expectedRevision"] = latestRevision
+	body["data"] = strings.Replace(latest, "Month note", "Edited note", 1)
+	fresh := toolsRequest(t, router, http.MethodPut, path, body)
+	if fresh.Code != http.StatusOK {
+		t.Fatalf("fresh save = %d: %s", fresh.Code, fresh.Body)
+	}
+	saved, _ := read()
+	if saved != body["data"] {
+		t.Fatalf("saved snapshot = %s, want %s", saved, body["data"])
+	}
+}
+
+func TestSnapshotRecoveryCreatesASeparateSnapshotWithoutOverwriting(t *testing.T) {
+	_, db := newSnapshotCommentTestRouter(t)
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+
+	source := "/api/snapshots/2026-08"
+	opened := toolsRequest(t, router, http.MethodGet, source, nil)
+	var snapshot struct {
+		ID       int64
+		Data     string
+		Revision string
+	}
+	if err := json.Unmarshal(opened.Body.Bytes(), &snapshot); err != nil || opened.Code != http.StatusOK {
+		t.Fatalf("load original = %d %s (%v)", opened.Code, opened.Body, err)
+	}
+	existing := SnapshotRequest{Month: "2026-09", Data: `{"comment":"existing"}`}
+	if setup := toolsRequest(t, router, http.MethodPost, "/api/snapshots", existing); setup.Code != http.StatusOK {
+		t.Fatalf("setup occupied month = %d: %s", setup.Code, setup.Body)
+	}
+	if deleted := toolsRequest(t, router, http.MethodDelete, source, nil); deleted.Code != http.StatusOK {
+		t.Fatalf("delete original = %d: %s", deleted.Code, deleted.Body)
+	}
+
+	draft := SnapshotRequest{Month: "2026-09", Data: strings.Replace(snapshot.Data, "Month note", "Recovered note", 1), DurationSeconds: 124}
+	response := toolsRequest(t, router, http.MethodPut, source, struct {
+		SnapshotRequest
+		ExpectedRevision string `json:"expectedRevision"`
+	}{draft, snapshot.Revision})
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "snapshot_missing") {
+		t.Fatalf("update a deleted source = %d: %s", response.Code, response.Body)
+	}
+	if response := toolsRequest(t, router, http.MethodPost, "/api/snapshots", draft); response.Code != http.StatusConflict {
+		t.Fatalf("create in an occupied month = %d: %s", response.Code, response.Body)
+	}
+	var savedData string
+	if err := db.QueryRow("SELECT data FROM snapshots WHERE month = ?", existing.Month).Scan(&savedData); err != nil || savedData != existing.Data {
+		t.Fatalf("occupied month data = %s (%v)", savedData, err)
+	}
+
+	draft.Month = "2026-10"
+	if response := toolsRequest(t, router, http.MethodPost, "/api/snapshots", draft); response.Code != http.StatusOK {
+		t.Fatalf("recover in a free month = %d: %s", response.Code, response.Body)
+	}
+	var id int64
+	var duration int
+	err := db.QueryRow("SELECT id, data, duration_seconds FROM snapshots WHERE month = ?", draft.Month).Scan(&id, &savedData, &duration)
+	if err != nil || savedData != draft.Data || duration != draft.DurationSeconds || id == snapshot.ID {
+		t.Fatalf("recovered snapshot = id %d, data %s, duration %d (%v)", id, savedData, duration, err)
+	}
+}
 
 func TestIsLocalRequest(t *testing.T) {
 	tests := []struct {

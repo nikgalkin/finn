@@ -1,4 +1,5 @@
 import type { FlowDirection, FlowEntry, FlowEntryType } from '../types';
+import { normalizeFlowMovement } from './cashFlow.ts';
 
 type FlowCsvEntry = Omit<FlowEntry, 'id'>;
 
@@ -21,31 +22,7 @@ const CSV_SEPARATOR = ';';
 
 const parseNumber = (value: string) => Number(/^[-+]?\d+,\d+$/.test(value) ? value.replace(',', '.') : value);
 
-const flowEntryKey = (entry: FlowCsvEntry | FlowEntry) => {
-  if (entry.entryType === 'transfer') {
-    return [
-      entry.month.trim(),
-      'transfer',
-      entry.account.trim(),
-      entry.currency.trim().toUpperCase(),
-      String(Number(entry.amount)),
-      entry.toAccount.trim(),
-      entry.toCurrency.trim().toUpperCase(),
-      String(Number(entry.toAmount)),
-      entry.comment.trim()
-    ].join('\u001f');
-  }
-  return [
-    entry.month.trim(),
-    entry.direction.trim().toLowerCase(),
-    entry.counterparty.trim(),
-    entry.currency.trim().toUpperCase(),
-    String(Number(entry.amount)),
-    String(entry.direction === 'out' ? 0 : Number(entry.taxRate || 0)),
-    entry.category.trim(),
-    entry.comment.trim()
-  ].join('\u001f');
-};
+const flowEntryKey = (entry: FlowCsvEntry) => JSON.stringify([entry.month.trim(), normalizeFlowMovement(entry)]);
 
 export const findFlowCsvDuplicates = (csvEntries: FlowCsvEntry[], existingEntries: FlowEntry[]): FlowCsvDuplicate[] => {
   const existingKeys = new Set(existingEntries.map(flowEntryKey));
@@ -177,23 +154,23 @@ export const parseFlowCsv = (text: string, fileName: string, configuredCurrencie
       return;
     }
 
-    entries.push({
-      month,
+    const entry = normalizeFlowMovement({
       entryType: entryTypeText as FlowEntryType,
-      direction: entryTypeText === 'transfer' ? 'out' : direction as FlowDirection,
-      counterparty: entryTypeText === 'transfer' ? '' : counterparty,
+      direction: direction as FlowDirection,
+      counterparty,
       account,
       tag,
       amount,
       currency,
-      taxRate: entryTypeText === 'transfer' ? 0 : taxRate,
-      category: entryTypeText === 'transfer' ? '' : read('category'),
+      taxRate,
+      category: read('category'),
       comment: read('comment'),
-      toAccount: entryTypeText === 'transfer' ? toAccount : '',
-      toTag: entryTypeText === 'transfer' ? toTag : '',
-      toCurrency: entryTypeText === 'transfer' ? toCurrency : '',
-      toAmount: entryTypeText === 'transfer' ? toAmount : 0
+      toAccount,
+      toTag,
+      toCurrency,
+      toAmount
     });
+    entries.push({ month, ...entry });
   });
 
   if (entries.length > 5000) errors.push('A single import cannot contain more than 5000 entries.');

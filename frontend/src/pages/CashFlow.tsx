@@ -4,10 +4,11 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
+import { fetchFlowEntries, readFlowError } from '../lib/flowApi';
 import { API_URL, getTagColor } from '../types';
 import type { FlowDirection, FlowEntry } from '../types';
-import { calculateFlowTax, copyFlowPeriodEntries, serializeFlowPeriodEntries, summarizeFlowEntries } from '../lib/cashFlow';
-import type { FlowPeriodDraft, FlowPeriodSeed } from '../lib/cashFlow';
+import { calculateFlowTax, copyFlowPeriodEntries, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
+import type { FlowPeriodSeed } from '../lib/cashFlow';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
 import { PageLoader } from './components/PageLoader';
 import { QuickHoverTooltip } from './components/QuickHoverTooltip';
@@ -18,7 +19,6 @@ import { FlowNetSummary } from './components/FlowNetSummary';
 import { AppSelect } from './components/AppSelect';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../lib/flowCsv';
 import type { FlowCsvPreview } from '../lib/flowCsv';
-import { newFlowSnapshotChanges, type FlowSnapshotReviewState } from '../lib/flowSnapshot';
 import { orientExchangeRate } from '../lib/finance';
 import { formatCompactFlowAmount, formatExchangeRate, formatFlowAmount, formatFullFlowAmount, formatMonth, getDeltaColor } from '../lib/format';
 
@@ -32,10 +32,6 @@ const currentMonth = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
-
-const sortEntries = (entries: FlowEntry[]) => [...entries].sort((a, b) => (
-  b.month.localeCompare(a.month) || b.id - a.id
-));
 
 const matchesDirection = (entry: FlowEntry, direction: FlowMovementFilter) => (
   direction === 'all'
@@ -78,41 +74,14 @@ const nextMonth = (month: string) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 };
 
-const readError = async (response: Response) => {
-  try {
-    const payload = await response.json() as { error?: string };
-    return payload.error || 'Cash Flow request failed.';
-  } catch {
-    return 'Cash Flow request failed.';
-  }
-};
-
-const fetchFlowEntries = async () => {
-  const response = await fetch(`${API_URL}/flows`);
-  if (!response.ok) throw new Error(await readError(response));
-  const data = await response.json() as FlowEntry[];
-  return sortEntries((data || []).map(entry => ({
-    ...entry,
-    entryType: entry.entryType || 'external',
-    account: entry.account || '',
-    tag: entry.tag || '',
-    taxRate: entry.taxRate || 0,
-    toAccount: entry.toAccount || '',
-    toTag: entry.toTag || '',
-    toCurrency: entry.toCurrency || '',
-    toAmount: entry.toAmount || 0
-  })));
-};
-
 export default function CashFlow() {
   const { settings, loading: settingsLoading } = useSettings();
   const { snapshots } = useSnapshots({ sort: 'desc', baseCurrency: settings.baseCurrency || 'RUB' });
   const [searchParams] = useSearchParams();
   const [entries, setEntries] = useState<FlowEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [commentEditor, setCommentEditor] = useState<{ entry: FlowEntry; text: string } | null>(null);
+  const [commentEditor, setCommentEditor] = useState<{ entry: FlowEntry; text: string; latest?: FlowEntry } | null>(null);
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentError, setCommentError] = useState('');
   const [periodEditor, setPeriodEditor] = useState<{
@@ -120,7 +89,6 @@ export default function CashFlow() {
     focusEntryID?: number;
     appendBlank?: boolean;
     seedEntries?: FlowPeriodSeed[];
-    snapshotReview?: FlowSnapshotReviewState;
   } | null>(null);
   const [startMonth, setStartMonth] = useState('');
   const [endMonth, setEndMonth] = useState('');
@@ -359,7 +327,7 @@ export default function CashFlow() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entries: csvPreview.entries, allowDuplicates: csvImportDuplicates })
       });
-      if (!response.ok) throw new Error(await readError(response));
+      if (!response.ok) throw new Error(await readFlowError(response));
       const result = await response.json() as { imported: number; skipped: number };
       setEntries(await fetchFlowEntries());
       setCsvPreview(null);
@@ -371,86 +339,38 @@ export default function CashFlow() {
     }
   };
 
-  const closeEditor = () => {
-    if (saving) return;
-    setPeriodEditor(null);
-    setError('');
-  };
-
   const saveComment = async () => {
     if (!commentEditor || commentSaving) return;
-    if (commentEditor.text === commentEditor.entry.comment) {
+    const { entry, text, latest } = commentEditor;
+    if (text === (latest ?? entry).comment) {
       setCommentEditor(null);
       return;
     }
+    if (latest && !window.confirm(`The saved comment is now:\n\n${latest.comment || '(empty)'}\n\nReplace it with your text?`)) return;
 
     setCommentSaving(true);
     setCommentError('');
-    const { entry, text } = commentEditor;
     try {
-      const response = await fetch(`${API_URL}/flows/${entry.id}`, {
-        method: 'PUT',
+      const response = await fetch(`${API_URL}/flows/${entry.id}/comment`, {
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          month: entry.month,
-          entryType: entry.entryType,
-          direction: entry.direction,
-          counterparty: entry.counterparty,
-          account: entry.account,
-          tag: entry.tag,
-          currency: entry.currency,
-          amount: entry.amount,
-          taxRate: entry.taxRate || 0,
-          category: entry.category,
-          comment: text,
-          toAccount: entry.toAccount,
-          toTag: entry.toTag,
-          toCurrency: entry.toCurrency,
-          toAmount: entry.toAmount
-        })
+        body: JSON.stringify({ originalText: (latest ?? entry).comment, text })
       });
-      if (!response.ok) throw new Error(await readError(response));
+      if (response.status === 409) {
+        const conflict = await response.json() as { error: string; entry: FlowEntry };
+        setEntries(previous => sortFlowEntries(previous.map(item => item.id === entry.id ? conflict.entry : item)));
+        setCommentEditor({ entry, text, latest: conflict.entry });
+        setCommentError(conflict.error);
+        return;
+      }
+      if (!response.ok) throw new Error(await readFlowError(response));
       const saved = await response.json() as FlowEntry;
-      setEntries(previous => previous.map(item => item.id === saved.id ? { ...saved, taxRate: saved.taxRate || 0 } : item));
+      setEntries(previous => sortFlowEntries(previous.map(item => item.id === saved.id ? saved : item)));
       setCommentEditor(null);
     } catch (saveError) {
       setCommentError(saveError instanceof Error ? saveError.message : 'Could not save the comment.');
     } finally {
       setCommentSaving(false);
-    }
-  };
-
-  const savePeriod = async (drafts: FlowPeriodDraft[]) => {
-    if (!periodEditor || saving) return;
-    setSaving(true);
-    setError('');
-    try {
-      const reviewEnabled = settings.cashFlow?.enabled && settings.cashFlow.applyToSnapshot !== false;
-      const response = await fetch(`${API_URL}/flows/months/${periodEditor.month}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          entries: serializeFlowPeriodEntries(drafts)
-        })
-      });
-      if (!response.ok) throw new Error(await readError(response));
-      const saved = await response.json() as FlowEntry[];
-      setEntries(previous => sortEntries([
-        ...previous.filter(entry => entry.month !== periodEditor.month),
-        ...saved
-      ]));
-      const changes = reviewEnabled
-        ? newFlowSnapshotChanges(saved, drafts, periodEditor.snapshotReview?.changes) : [];
-      setPeriodEditor(changes.length ? {
-        ...periodEditor,
-        appendBlank: false,
-        seedEntries: undefined,
-        snapshotReview: { changes, targetMonth: periodEditor.snapshotReview?.targetMonth, reviewing: true }
-      } : null);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Could not save the Cash Flow period.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -462,7 +382,7 @@ export default function CashFlow() {
     setError('');
     try {
       const response = await fetch(`${API_URL}/flows/${entry.id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(await readError(response));
+      if (!response.ok) throw new Error(await readFlowError(response));
       setEntries(previous => previous.filter(item => item.id !== entry.id));
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete the Cash Flow entry.');
@@ -489,27 +409,16 @@ export default function CashFlow() {
         <FlowPeriodModal
           key={`${periodEditor.month}-${periodEditor.focusEntryID || 'new'}`}
           month={periodEditor.month}
-          entries={entries.filter(entry => entry.month === periodEditor.month)}
+          journal={entries}
           seedEntries={periodEditor.seedEntries}
           categorySuggestions={allCategorySuggestions}
           balanceOrganizations={editorSnapshot?.data.organizations}
           settings={settings}
           appendBlank={periodEditor.appendBlank}
           focusEntryID={periodEditor.focusEntryID}
-          saving={saving}
-          error={error}
-          snapshotReview={periodEditor.snapshotReview}
-          onBackFromSnapshot={snapshotReview => setPeriodEditor(previous => previous && { ...previous, snapshotReview })}
-          onMonthChange={month => {
-            setError('');
-            setPeriodEditor({
-              month,
-              seedEntries: periodEditor.seedEntries,
-              appendBlank: !periodEditor.seedEntries?.length
-            });
-          }}
-          onClose={closeEditor}
-          onSave={drafts => void savePeriod(drafts)}
+          onEntriesChange={update => setEntries(previous => sortFlowEntries(updateFlowJournal(previous, update)))}
+          onMonthChange={(month, seedEntries) => setPeriodEditor({ month, seedEntries, appendBlank: !seedEntries?.length })}
+          onClose={() => setPeriodEditor(null)}
         />
       )}
       {commentEditor && (

@@ -1115,6 +1115,16 @@ export function FxComparatorCalculatorModal({ onClose }: { onClose: () => void }
     if (!snapshotQuote) return undefined;
     return `Rate from ${latestSnapshot?.month}`;
   };
+  const offers = [
+    {
+      side: 'A', rate: rateA, onRateChange: setRateAOverride, fee: feeA, onFeeChange: setFeeA,
+      hint: rateHint(rateAOverride, fetchedQuoteA !== null), deal: comparison.dealA, targetDeal: targetComparison.dealA
+    },
+    {
+      side: 'B', rate: rateB, onRateChange: setRateBOverride, fee: feeB, onFeeChange: setFeeB,
+      hint: rateHint(rateBOverride), deal: comparison.dealB, targetDeal: targetComparison.dealB
+    }
+  ];
 
   return (
     <ToolModal
@@ -1220,79 +1230,45 @@ export function FxComparatorCalculatorModal({ onClose }: { onClose: () => void }
       </div>
 
       <div className="calculator-shell offer-cards">
-        <section className={`calculator-panel offer-card is-offer-a${betterDeal === 'A' ? ' is-best' : ''}`}>
-          <div className="offer-card-heading">
-            <h3>Offer A</h3>
-            <span className={betterDeal === 'A' ? 'is-best-badge' : undefined}>
-              {betterDeal === 'A' && <CircleCheck size={12} />}
-              {betterDeal === 'equal'
-                ? 'Same result'
-                : betterDeal === 'A' ? 'Best offer' : 'First quote'}
-            </span>
-          </div>
-          <div className="calculator-field-grid">
-            <CalculatorField
-              label={rateLabel}
-              value={rateA}
-              onChange={setRateAOverride}
-              suffix={usesCostQuote ? fromCurrency : toCurrency}
-              hint={rateHint(rateAOverride, fetchedQuoteA !== null)}
-            />
-            <CalculatorField label="Fee" value={feeA} onChange={setFeeA} suffix="%" />
-          </div>
-          <ResultMetric
-            primary
-            tone={betterDeal === 'A' ? 'positive' : 'neutral'}
-            label={amountMode === 'spend' ? 'You receive' : 'You spend'}
-            value={amountMode === 'spend'
-              ? formatMoney(comparison.dealA.receivedAmount, toCurrency)
-              : formatMoney(targetComparison.dealA.spendAmount, fromCurrency)}
-          />
-          <small className="fx-effective-rate">
-            {usesCostQuote ? 'Effective price' : 'Effective rate'}:
-            {' '}
-            {formatValue(comparison.dealA.effectiveRate, 6)}
-            {' '}
-            {usesCostQuote ? `${fromCurrency} per 1 ${toCurrency}` : `${toCurrency} per 1 ${fromCurrency}`}
-          </small>
-        </section>
-
-        <section className={`calculator-panel offer-card is-offer-b${betterDeal === 'B' ? ' is-best' : ''}`}>
-          <div className="offer-card-heading">
-            <h3>Offer B</h3>
-            <span className={betterDeal === 'B' ? 'is-best-badge' : undefined}>
-              {betterDeal === 'B' && <CircleCheck size={12} />}
-              {betterDeal === 'equal'
-                ? 'Same result'
-                : betterDeal === 'B' ? 'Best offer' : 'Second quote'}
-            </span>
-          </div>
-          <div className="calculator-field-grid">
-            <CalculatorField
-              label={rateLabel}
-              value={rateB}
-              onChange={setRateBOverride}
-              suffix={usesCostQuote ? fromCurrency : toCurrency}
-              hint={rateHint(rateBOverride)}
-            />
-            <CalculatorField label="Fee" value={feeB} onChange={setFeeB} suffix="%" />
-          </div>
-          <ResultMetric
-            primary
-            tone={betterDeal === 'B' ? 'positive' : 'neutral'}
-            label={amountMode === 'spend' ? 'You receive' : 'You spend'}
-            value={amountMode === 'spend'
-              ? formatMoney(comparison.dealB.receivedAmount, toCurrency)
-              : formatMoney(targetComparison.dealB.spendAmount, fromCurrency)}
-          />
-          <small className="fx-effective-rate">
-            {usesCostQuote ? 'Effective price' : 'Effective rate'}:
-            {' '}
-            {formatValue(comparison.dealB.effectiveRate, 6)}
-            {' '}
-            {usesCostQuote ? `${fromCurrency} per 1 ${toCurrency}` : `${toCurrency} per 1 ${fromCurrency}`}
-          </small>
-        </section>
+        {offers.map(({ side, rate, onRateChange, hint, fee, onFeeChange, deal, targetDeal }) => {
+          const isBest = betterDeal === side;
+          return (
+            <section key={side} className={`calculator-panel offer-card is-offer-${side.toLowerCase()}${isBest ? ' is-best' : ''}`}>
+              <div className="offer-card-heading">
+                <h3>{`Offer ${side}`}</h3>
+                <span className={isBest ? 'is-best-badge' : undefined}>
+                  {isBest && <CircleCheck size={12} />}
+                  {betterDeal === 'equal' ? 'Same result' : isBest ? 'Best offer' : side === 'A' ? 'First quote' : 'Second quote'}
+                </span>
+              </div>
+              <div className="calculator-field-grid">
+                <CalculatorField
+                  label={rateLabel}
+                  value={rate}
+                  onChange={onRateChange}
+                  suffix={usesCostQuote ? fromCurrency : toCurrency}
+                  hint={hint}
+                />
+                <CalculatorField label="Fee" value={fee} onChange={onFeeChange} suffix="%" />
+              </div>
+              <ResultMetric
+                primary
+                tone={isBest ? 'positive' : 'neutral'}
+                label={amountMode === 'spend' ? 'You receive' : 'You spend'}
+                value={amountMode === 'spend'
+                  ? formatMoney(deal.receivedAmount, toCurrency)
+                  : formatMoney(targetDeal.spendAmount, fromCurrency)}
+              />
+              <small className="fx-effective-rate">
+                {usesCostQuote ? 'Effective price' : 'Effective rate'}:
+                {' '}
+                {formatValue(deal.effectiveRate, 6)}
+                {' '}
+                {effectiveRateUnit}
+              </small>
+            </section>
+          );
+        })}
       </div>
 
       <div className="offer-comparison">

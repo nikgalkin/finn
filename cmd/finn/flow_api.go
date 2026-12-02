@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -14,22 +16,8 @@ import (
 var flowMonthPattern = regexp.MustCompile(`^\d{4}-(0[1-9]|1[0-2])$`)
 
 type FlowEntry struct {
-	ID           int64   `json:"id"`
-	Month        string  `json:"month"`
-	EntryType    string  `json:"entryType"`
-	Direction    string  `json:"direction"`
-	Counterparty string  `json:"counterparty"`
-	Account      string  `json:"account"`
-	Tag          string  `json:"tag"`
-	Currency     string  `json:"currency"`
-	Amount       float64 `json:"amount"`
-	TaxRate      float64 `json:"taxRate"`
-	Category     string  `json:"category"`
-	Comment      string  `json:"comment"`
-	ToAccount    string  `json:"toAccount"`
-	ToTag        string  `json:"toTag"`
-	ToCurrency   string  `json:"toCurrency"`
-	ToAmount     float64 `json:"toAmount"`
+	ID int64 `json:"id"`
+	FlowEntryRequest
 }
 
 type FlowEntryRequest struct {
@@ -50,26 +38,9 @@ type FlowEntryRequest struct {
 	ToAmount     float64 `json:"toAmount"`
 }
 
-type FlowPeriodEntryRequest struct {
-	ID           int64   `json:"id"`
-	EntryType    string  `json:"entryType"`
-	Direction    string  `json:"direction"`
-	Counterparty string  `json:"counterparty"`
-	Account      string  `json:"account"`
-	Tag          string  `json:"tag"`
-	Currency     string  `json:"currency"`
-	Amount       float64 `json:"amount"`
-	TaxRate      float64 `json:"taxRate"`
-	Category     string  `json:"category"`
-	Comment      string  `json:"comment"`
-	ToAccount    string  `json:"toAccount"`
-	ToTag        string  `json:"toTag"`
-	ToCurrency   string  `json:"toCurrency"`
-	ToAmount     float64 `json:"toAmount"`
-}
-
 type FlowPeriodRequest struct {
-	Entries []FlowPeriodEntryRequest `json:"entries"`
+	ExpectedEntries []FlowEntry `json:"expectedEntries" binding:"required"`
+	Entries         []FlowEntry `json:"entries" binding:"required"`
 }
 
 type FlowImportRequest struct {
@@ -80,6 +51,74 @@ type FlowImportRequest struct {
 type FlowImportResult struct {
 	Imported int `json:"imported"`
 	Skipped  int `json:"skipped"`
+}
+
+const flowEntryColumns = "month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount"
+
+func scanFlowEntry(row interface{ Scan(...any) error }) (FlowEntry, error) {
+	var entry FlowEntry
+	err := row.Scan(&entry.ID, &entry.Month, &entry.EntryType, &entry.Direction, &entry.Counterparty,
+		&entry.Account, &entry.Tag, &entry.Currency, &entry.Amount, &entry.TaxRate, &entry.Category,
+		&entry.Comment, &entry.ToAccount, &entry.ToTag, &entry.ToCurrency, &entry.ToAmount)
+	return entry, err
+}
+
+func readFlowEntries(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, clause string, args ...any) ([]FlowEntry, error) {
+	rows, err := db.QueryContext(ctx, "SELECT id, "+flowEntryColumns+" FROM flow_entries "+clause, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := make([]FlowEntry, 0)
+	for rows.Next() {
+		entry, err := scanFlowEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
+func readFlowEntriesInRange(db *sql.DB, fromMonth, toMonth string) ([]FlowEntry, error) {
+	var conditions []string
+	var args []any
+	if fromMonth != "" {
+		conditions = append(conditions, "month >= ?")
+		args = append(args, fromMonth)
+	}
+	if toMonth != "" {
+		conditions = append(conditions, "month <= ?")
+		args = append(args, toMonth)
+	}
+
+	clause := "ORDER BY month, id"
+	if len(conditions) > 0 {
+		clause = "WHERE " + strings.Join(conditions, " AND ") + " " + clause
+	}
+	return readFlowEntries(context.Background(), db, clause, args...)
+}
+
+type flowEntryWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (entry FlowEntryRequest) values() []any {
+	return []any{entry.Month, entry.EntryType, entry.Direction, entry.Counterparty, entry.Account, entry.Tag,
+		entry.Currency, entry.Amount, entry.TaxRate, entry.Category, entry.Comment, entry.ToAccount, entry.ToTag,
+		entry.ToCurrency, entry.ToAmount}
+}
+
+func insertFlowEntry(ctx context.Context, db flowEntryWriter, entry FlowEntryRequest) (sql.Result, error) {
+	return db.ExecContext(ctx, "INSERT INTO flow_entries ("+flowEntryColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", entry.values()...)
+}
+
+func updateFlowEntry(ctx context.Context, db flowEntryWriter, entry FlowEntry) (sql.Result, error) {
+	return db.ExecContext(ctx, "UPDATE flow_entries SET ("+flowEntryColumns+") = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?",
+		append(entry.values(), entry.ID)...)
 }
 
 func normalizeFlowEntryRequest(request FlowEntryRequest) (FlowEntryRequest, string) {
@@ -159,49 +198,10 @@ func flowEntryID(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-func flowEntryKey(entry FlowEntryRequest) string {
-	if entry.EntryType == "transfer" {
-		return strings.Join([]string{
-			entry.Month, entry.EntryType, entry.Account, entry.Currency,
-			strconv.FormatFloat(entry.Amount, 'g', -1, 64), entry.ToAccount, entry.ToCurrency,
-			strconv.FormatFloat(entry.ToAmount, 'g', -1, 64), entry.Comment,
-		}, "\x1f")
-	}
-	return strings.Join([]string{
-		entry.Month,
-		entry.Direction,
-		entry.Counterparty,
-		entry.Currency,
-		strconv.FormatFloat(entry.Amount, 'g', -1, 64),
-		strconv.FormatFloat(entry.TaxRate, 'g', -1, 64),
-		entry.Category,
-		entry.Comment,
-	}, "\x1f")
-}
-
 func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 	api.GET("/flows", func(c *gin.Context) {
-		rows, err := db.Query(`
-			SELECT id, month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount
-			FROM flow_entries
-			ORDER BY month DESC, id DESC
-		`)
+		entries, err := readFlowEntries(c.Request.Context(), db, "ORDER BY month DESC, id DESC")
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		defer rows.Close()
-
-		entries := make([]FlowEntry, 0)
-		for rows.Next() {
-			var entry FlowEntry
-			if err := rows.Scan(&entry.ID, &entry.Month, &entry.EntryType, &entry.Direction, &entry.Counterparty, &entry.Account, &entry.Tag, &entry.Currency, &entry.Amount, &entry.TaxRate, &entry.Category, &entry.Comment, &entry.ToAccount, &entry.ToTag, &entry.ToCurrency, &entry.ToAmount); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			entries = append(entries, entry)
-		}
-		if err := rows.Err(); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -220,10 +220,7 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			return
 		}
 
-		result, err := db.Exec(`
-			INSERT INTO flow_entries (month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, request.Month, request.EntryType, request.Direction, request.Counterparty, request.Account, request.Tag, request.Currency, request.Amount, request.TaxRate, request.Category, request.Comment, request.ToAccount, request.ToTag, request.ToCurrency, request.ToAmount)
+		result, err := insertFlowEntry(c.Request.Context(), db, request)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -233,11 +230,7 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusCreated, FlowEntry{
-			ID: id, Month: request.Month, EntryType: request.EntryType, Direction: request.Direction, Counterparty: request.Counterparty, Account: request.Account, Tag: request.Tag,
-			Currency: request.Currency, Amount: request.Amount, TaxRate: request.TaxRate, Category: request.Category, Comment: request.Comment,
-			ToAccount: request.ToAccount, ToTag: request.ToTag, ToCurrency: request.ToCurrency, ToAmount: request.ToAmount,
-		})
+		c.JSON(http.StatusCreated, FlowEntry{ID: id, FlowEntryRequest: request})
 	})
 
 	api.POST("/flows/import", func(c *gin.Context) {
@@ -265,59 +258,42 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			normalizedEntries = append(normalizedEntries, normalized)
 		}
 
-		tx, err := db.Begin()
+		ctx := c.Request.Context()
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		rollbackWithError := func(status int, message string) {
-			_ = tx.Rollback()
-			c.JSON(status, gin.H{"error": message})
-		}
-
-		rows, err := tx.Query(`
-			SELECT month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount
-			FROM flow_entries
-		`)
-		if err != nil {
-			rollbackWithError(http.StatusInternalServerError, err.Error())
-			return
-		}
-		existingKeys := make(map[string]struct{})
-		for rows.Next() {
-			var entry FlowEntryRequest
-			if err := rows.Scan(&entry.Month, &entry.EntryType, &entry.Direction, &entry.Counterparty, &entry.Account, &entry.Tag, &entry.Currency, &entry.Amount, &entry.TaxRate, &entry.Category, &entry.Comment, &entry.ToAccount, &entry.ToTag, &entry.ToCurrency, &entry.ToAmount); err != nil {
-				_ = rows.Close()
-				rollbackWithError(http.StatusInternalServerError, err.Error())
+		defer tx.Rollback()
+		existingKeys := make(map[FlowEntryRequest]struct{})
+		if !importRequest.AllowDuplicates {
+			entries, err := readFlowEntries(ctx, tx, "")
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
-			existingKeys[flowEntryKey(entry)] = struct{}{}
+			for _, entry := range entries {
+				normalized, validationError := normalizeFlowEntryRequest(entry.FlowEntryRequest)
+				if validationError == "" {
+					existingKeys[normalized] = struct{}{}
+				}
+			}
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			rollbackWithError(http.StatusInternalServerError, err.Error())
-			return
-		}
-		_ = rows.Close()
 
 		result := FlowImportResult{}
 		for _, entry := range normalizedEntries {
-			key := flowEntryKey(entry)
 			if !importRequest.AllowDuplicates {
-				if _, exists := existingKeys[key]; exists {
+				if _, exists := existingKeys[entry]; exists {
 					result.Skipped++
 					continue
 				}
 			}
-			if _, err := tx.Exec(`
-				INSERT INTO flow_entries (month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, entry.Month, entry.EntryType, entry.Direction, entry.Counterparty, entry.Account, entry.Tag, entry.Currency, entry.Amount, entry.TaxRate, entry.Category, entry.Comment, entry.ToAccount, entry.ToTag, entry.ToCurrency, entry.ToAmount); err != nil {
-				rollbackWithError(http.StatusInternalServerError, err.Error())
+			if _, err := insertFlowEntry(ctx, tx, entry); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
 			if !importRequest.AllowDuplicates {
-				existingKeys[key] = struct{}{}
+				existingKeys[entry] = struct{}{}
 			}
 			result.Imported++
 		}
@@ -345,11 +321,8 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			return
 		}
 
-		result, err := db.Exec(`
-			UPDATE flow_entries
-			SET month = ?, entry_type = ?, direction = ?, counterparty = ?, account = ?, tag = ?, currency = ?, amount = ?, tax_rate = ?, category = ?, comment = ?, to_account = ?, to_tag = ?, to_currency = ?, to_amount = ?
-			WHERE id = ?
-		`, request.Month, request.EntryType, request.Direction, request.Counterparty, request.Account, request.Tag, request.Currency, request.Amount, request.TaxRate, request.Category, request.Comment, request.ToAccount, request.ToTag, request.ToCurrency, request.ToAmount, id)
+		entry := FlowEntry{ID: id, FlowEntryRequest: request}
+		result, err := updateFlowEntry(c.Request.Context(), db, entry)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -363,11 +336,45 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "flow entry not found"})
 			return
 		}
-		c.JSON(http.StatusOK, FlowEntry{
-			ID: id, Month: request.Month, EntryType: request.EntryType, Direction: request.Direction, Counterparty: request.Counterparty, Account: request.Account, Tag: request.Tag,
-			Currency: request.Currency, Amount: request.Amount, TaxRate: request.TaxRate, Category: request.Category, Comment: request.Comment,
-			ToAccount: request.ToAccount, ToTag: request.ToTag, ToCurrency: request.ToCurrency, ToAmount: request.ToAmount,
-		})
+		c.JSON(http.StatusOK, entry)
+	})
+
+	api.PATCH("/flows/:id/comment", func(c *gin.Context) {
+		id, ok := flowEntryID(c)
+		if !ok {
+			return
+		}
+		var request struct {
+			OriginalText *string `json:"originalText" binding:"required"`
+			Text         *string `json:"text" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid movement comment."})
+			return
+		}
+
+		ctx := c.Request.Context()
+		text := strings.TrimSpace(*request.Text)
+		entry, err := scanFlowEntry(db.QueryRowContext(ctx, `UPDATE flow_entries SET comment = ?
+			WHERE id = ? AND (comment = ? OR comment = ?) RETURNING id, `+flowEntryColumns,
+			text, id, *request.OriginalText, text))
+		if err == sql.ErrNoRows {
+			latest, readErr := scanFlowEntry(db.QueryRowContext(ctx, "SELECT id, "+flowEntryColumns+" FROM flow_entries WHERE id = ?", id))
+			switch readErr {
+			case sql.ErrNoRows:
+				c.JSON(http.StatusNotFound, gin.H{"error": "This movement no longer exists. Your comment is still open."})
+			case nil:
+				c.JSON(http.StatusConflict, gin.H{"error": "The saved comment changed. Your text is still open.", "entry": latest})
+			default:
+				c.JSON(http.StatusInternalServerError, gin.H{"error": readErr.Error()})
+			}
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, entry)
 	})
 
 	api.PUT("/flows/months/:month", func(c *gin.Context) {
@@ -387,13 +394,9 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			return
 		}
 
-		type normalizedPeriodEntry struct {
-			id      int64
-			request FlowEntryRequest
-		}
-		normalizedEntries := make([]normalizedPeriodEntry, 0, len(periodRequest.Entries))
 		seenIDs := make(map[int64]struct{}, len(periodRequest.Entries))
-		for index, entry := range periodRequest.Entries {
+		for index := range periodRequest.Entries {
+			entry := &periodRequest.Entries[index]
 			if entry.ID < 0 {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "entry id must be positive"})
 				return
@@ -406,93 +409,72 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 				seenIDs[entry.ID] = struct{}{}
 			}
 
-			normalized, validationError := normalizeFlowEntryRequest(FlowEntryRequest{
-				Month: month, EntryType: entry.EntryType, Direction: entry.Direction, Counterparty: entry.Counterparty, Account: entry.Account, Tag: entry.Tag,
-				Currency: entry.Currency, Amount: entry.Amount, TaxRate: entry.TaxRate, Category: entry.Category, Comment: entry.Comment,
-				ToAccount: entry.ToAccount, ToTag: entry.ToTag, ToCurrency: entry.ToCurrency, ToAmount: entry.ToAmount,
-			})
+			entry.Month = month
+			normalized, validationError := normalizeFlowEntryRequest(entry.FlowEntryRequest)
 			if validationError != "" {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "entry " + strconv.Itoa(index+1) + ": " + validationError})
 				return
 			}
-			normalizedEntries = append(normalizedEntries, normalizedPeriodEntry{id: entry.ID, request: normalized})
+			entry.FlowEntryRequest = normalized
 		}
 
-		tx, err := db.Begin()
+		ctx := c.Request.Context()
+		// Take the SQLite write lock before reading the month, including when other
+		// connections such as the SQL console are writing the same database.
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		rollbackWithError := func(status int, message string) {
-			_ = tx.Rollback()
-			c.JSON(status, gin.H{"error": message})
-		}
+		defer tx.Rollback()
 
-		rows, err := tx.Query("SELECT id FROM flow_entries WHERE month = ?", month)
+		existing, err := readFlowEntries(ctx, tx, "WHERE month = ?", month)
 		if err != nil {
-			rollbackWithError(http.StatusInternalServerError, err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		existingIDs := make(map[int64]struct{})
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				rollbackWithError(http.StatusInternalServerError, err.Error())
-				return
-			}
-			existingIDs[id] = struct{}{}
+		existingByID := make(map[int64]FlowEntry, len(existing))
+		for _, entry := range existing {
+			existingByID[entry.ID] = entry
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			rollbackWithError(http.StatusInternalServerError, err.Error())
+		expectedByID := make(map[int64]FlowEntry, len(periodRequest.ExpectedEntries))
+		for _, entry := range periodRequest.ExpectedEntries {
+			expectedByID[entry.ID] = entry
+		}
+		if len(expectedByID) != len(periodRequest.ExpectedEntries) || !maps.Equal(existingByID, expectedByID) {
+			c.JSON(http.StatusConflict, gin.H{"error": "This Cash Flow month changed while you were editing. Your changes are still open.", "code": "flow_period_changed"})
 			return
 		}
-		_ = rows.Close()
 
-		savedEntries := make([]FlowEntry, 0, len(normalizedEntries))
-		for _, entry := range normalizedEntries {
-			request := entry.request
-			id := entry.id
-			if id > 0 {
-				if _, exists := existingIDs[id]; !exists {
-					rollbackWithError(http.StatusBadRequest, "entry does not belong to this month")
+		for index := range periodRequest.Entries {
+			entry := &periodRequest.Entries[index]
+			if entry.ID > 0 {
+				if _, exists := existingByID[entry.ID]; !exists {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "entry does not belong to this month"})
 					return
 				}
-				if _, err := tx.Exec(`
-					UPDATE flow_entries
-					SET entry_type = ?, direction = ?, counterparty = ?, account = ?, tag = ?, currency = ?, amount = ?, tax_rate = ?, category = ?, comment = ?, to_account = ?, to_tag = ?, to_currency = ?, to_amount = ?
-					WHERE id = ? AND month = ?
-				`, request.EntryType, request.Direction, request.Counterparty, request.Account, request.Tag, request.Currency, request.Amount, request.TaxRate, request.Category, request.Comment, request.ToAccount, request.ToTag, request.ToCurrency, request.ToAmount, id, month); err != nil {
-					rollbackWithError(http.StatusInternalServerError, err.Error())
+				if _, err := updateFlowEntry(ctx, tx, *entry); err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
 				}
-				delete(existingIDs, id)
+				delete(existingByID, entry.ID)
 			} else {
-				result, err := tx.Exec(`
-					INSERT INTO flow_entries (month, entry_type, direction, counterparty, account, tag, currency, amount, tax_rate, category, comment, to_account, to_tag, to_currency, to_amount)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`, month, request.EntryType, request.Direction, request.Counterparty, request.Account, request.Tag, request.Currency, request.Amount, request.TaxRate, request.Category, request.Comment, request.ToAccount, request.ToTag, request.ToCurrency, request.ToAmount)
+				result, err := insertFlowEntry(ctx, tx, entry.FlowEntryRequest)
 				if err != nil {
-					rollbackWithError(http.StatusInternalServerError, err.Error())
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
 				}
-				id, err = result.LastInsertId()
+				entry.ID, err = result.LastInsertId()
 				if err != nil {
-					rollbackWithError(http.StatusInternalServerError, err.Error())
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
 				}
 			}
-			savedEntries = append(savedEntries, FlowEntry{
-				ID: id, Month: month, EntryType: request.EntryType, Direction: request.Direction, Counterparty: request.Counterparty, Account: request.Account, Tag: request.Tag,
-				Currency: request.Currency, Amount: request.Amount, TaxRate: request.TaxRate, Category: request.Category, Comment: request.Comment,
-				ToAccount: request.ToAccount, ToTag: request.ToTag, ToCurrency: request.ToCurrency, ToAmount: request.ToAmount,
-			})
 		}
 
-		for id := range existingIDs {
-			if _, err := tx.Exec("DELETE FROM flow_entries WHERE id = ? AND month = ?", id, month); err != nil {
-				rollbackWithError(http.StatusInternalServerError, err.Error())
+		for id := range existingByID {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM flow_entries WHERE id = ? AND month = ?", id, month); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
 		}
@@ -500,7 +482,7 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, savedEntries)
+		c.JSON(http.StatusOK, periodRequest.Entries)
 	})
 
 	api.DELETE("/flows/:id", func(c *gin.Context) {

@@ -15,13 +15,12 @@ const commentSnapshotData = `{"comment":"Month note","rates":{"USD":90},"custom"
 
 func newSnapshotCommentTestRouter(t *testing.T) (*gin.Engine, *sql.DB) {
 	t.Helper()
-	router, db := newFlowAPITestRouter(t)
-	if _, err := db.Exec(`CREATE TABLE snapshots (id INTEGER PRIMARY KEY, month TEXT UNIQUE, data TEXT, duration_seconds INTEGER)`); err != nil {
+	db := newMigratedTestDB(t, ":memory:")
+	if _, err := db.Exec(`INSERT INTO snapshots (id, month, data, duration_seconds) VALUES (1, '2026-08', ?, 123)`, commentSnapshotData); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO snapshots VALUES (1, '2026-08', ?, 123)`, commentSnapshotData); err != nil {
-		t.Fatal(err)
-	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
 	setupSnapshotCommentAPI(router.Group("/api"), db)
 	return router, db
 }

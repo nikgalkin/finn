@@ -13,6 +13,7 @@ export type SnapshotDraft = {
   currentMonth: string;
   durationSeconds: number;
   timestamp: number;
+  snapshotRevision?: string;
   changeSummary?: SnapshotDraftChangeSummary;
 };
 
@@ -81,6 +82,7 @@ const normalizeDraft = (value: unknown): SnapshotDraft | null => {
     currentMonth: value.currentMonth,
     durationSeconds: Number.isFinite(durationSeconds) && durationSeconds >= 0 ? durationSeconds : 0,
     timestamp,
+    snapshotRevision: typeof value.snapshotRevision === 'string' ? value.snapshotRevision : undefined,
     changeSummary: normalizeChangeSummary(value.changeSummary)
   };
 };

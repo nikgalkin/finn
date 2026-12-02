@@ -1,6 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import type { ParsedSnapshot } from '../../types';
 import { useHistoryEntryState } from '../../lib/historyEntryState';
+import { isTextInputTarget } from '../../lib/hotkeys';
 
 type SnapshotDiffHistoryState = {
   modal: {
@@ -46,9 +47,25 @@ export function useSnapshotDiffHistory(viewKey: string, snapshots: ParsedSnapsho
     setView(state => ({ ...state, onlyChanges: value }));
   }, [setView]);
 
-  const toggleOnlyChanges = useCallback(() => {
-    setView(state => ({ ...state, onlyChanges: !state.onlyChanges }));
-  }, [setView]);
+  useEffect(() => {
+    if (!data) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) return;
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (event.code === 'KeyD') {
+        event.preventDefault();
+        setView(state => ({ ...state, onlyChanges: !state.onlyChanges }));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }); // Re-register on render to preserve the order of capture listeners.
 
   const setPeriod = useCallback((currentMonth: string, previousMonth: string) => {
     setView(state => state.modal
@@ -72,7 +89,6 @@ export function useSnapshotDiffHistory(viewKey: string, snapshots: ParsedSnapsho
     persistScrollTop,
     scrollTop: modal?.scrollTop || 0,
     setOnlyChanges,
-    setPeriod,
-    toggleOnlyChanges
+    setPeriod
   };
 }
