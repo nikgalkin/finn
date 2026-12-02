@@ -6,8 +6,8 @@ import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
-import { isTextInputTarget } from '../lib/hotkeys';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
+import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
 import { flowsBetweenSnapshots, summarizeTransferRoutes } from '../lib/cashFlow';
 import { snapshotFlowPeriod } from '../lib/snapshotMonth';
 import { useFlowEntries } from '../hooks/useFlowEntries';
@@ -25,55 +25,7 @@ const getSignedPercent = (current: number, previous: number) => {
   return ((current - previous) / previous) * 100;
 };
 
-type ValueMap = Record<string, number>;
-type SnapshotBreakdown = {
-  organizations: ValueMap;
-  currencies: ValueMap;
-  chartCurrencies: ValueMap;
-  tags: ValueMap;
-  chartTags: ValueMap;
-  currencyKeys: string[];
-  tagKeys: string[];
-};
-
-const addValue = (values: ValueMap, key: string, amount: number) => {
-  values[key] = (values[key] || 0) + amount;
-};
-
-const buildSnapshotBreakdown = (snapshot: ParsedSnapshot, baseCurrency: string): SnapshotBreakdown => {
-  const organizations: ValueMap = {};
-  const currencies: ValueMap = {};
-  const chartCurrencies: ValueMap = {};
-  const tags: ValueMap = {};
-  const chartTags: ValueMap = {};
-  const currencyKeys = new Set<string>();
-  const tagKeys = new Set<string>();
-
-  snapshot.data.organizations.forEach(org => {
-    let organizationValue = 0;
-    org.balances.forEach(balance => {
-      const rawAmount = Number(balance.amount || 0);
-      const amount = convertAmount(rawAmount, balance.currency, baseCurrency, snapshot.data.rates);
-      organizationValue += amount;
-      if (balance.currency) {
-        addValue(currencies, balance.currency, amount);
-        addValue(chartCurrencies, balance.currency, Math.round(amount));
-        if (rawAmount > 0) currencyKeys.add(balance.currency);
-      }
-
-      const balanceTags = balance.tags?.length ? balance.tags : ['untagged'];
-      const roundedAmount = Math.round(amount);
-      balanceTags.forEach(tag => {
-        tagKeys.add(tag);
-        addValue(tags, tag, amount / balanceTags.length);
-        addValue(chartTags, tag, Math.round(roundedAmount / balanceTags.length));
-      });
-    });
-    if (org.name) organizations[org.name] = organizationValue;
-  });
-
-  return { organizations, currencies, chartCurrencies, tags, chartTags, currencyKeys: [...currencyKeys], tagKeys: [...tagKeys] };
-};
+type SnapshotBreakdown = ReturnType<typeof buildSnapshotBreakdown>;
 
 const collectKeys = (breakdowns: SnapshotBreakdown[], getKeys: (breakdown: SnapshotBreakdown) => string[]) => (
   Array.from(new Set(breakdowns.flatMap(getKeys)))
@@ -83,7 +35,7 @@ const buildBreakdownSeries = (
   snapshots: ParsedSnapshot[],
   breakdowns: SnapshotBreakdown[],
   keys: string[],
-  getValues: (breakdown: SnapshotBreakdown) => ValueMap,
+  getValues: (breakdown: SnapshotBreakdown) => Record<string, number>,
   round = false
 ) => snapshots.map((snapshot, index) => {
   const values = getValues(breakdowns[index]);
@@ -112,26 +64,6 @@ export default function GraphsPage() {
   const [startMonth, setStartMonth] = useState('');
   const [endMonth, setEndMonth] = useState('');
   const lastLegendClickRef = useRef<{ group: LegendGroup; key: string; time: number } | null>(null);
-
-  useEffect(() => {
-    if (!diffModalData) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) return;
-
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        diffHistory.close();
-      } else if (event.code === 'KeyD') {
-        event.preventDefault();
-        diffHistory.toggleOnlyChanges();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [diffHistory, diffModalData]);
 
   useEffect(() => {
     if (snapshots.length > 0 && !startMonth && !endMonth) {
@@ -187,15 +119,15 @@ export default function GraphsPage() {
   });
 
   const snapshotBreakdowns = useMemo(
-    () => filteredSnapshots.map(snapshot => buildSnapshotBreakdown(snapshot, baseCurrency)),
+    () => filteredSnapshots.map(snapshot => buildSnapshotBreakdown(snapshot, baseCurrency, 'chart')),
     [baseCurrency, filteredSnapshots]
   );
   const allOrganizations = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => Object.keys(breakdown.organizations)), [snapshotBreakdowns]);
   const allUsedCurrencies = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => breakdown.currencyKeys), [snapshotBreakdowns]);
   const allUsedTags = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => breakdown.tagKeys), [snapshotBreakdowns]);
   const orgTrendData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allOrganizations, breakdown => breakdown.organizations, true);
-  const currencyDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedCurrencies, breakdown => breakdown.chartCurrencies);
-  const tagDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedTags, breakdown => breakdown.chartTags);
+  const currencyDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedCurrencies, breakdown => breakdown.currencies);
+  const tagDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedTags, breakdown => breakdown.tags);
 
   const latestSnapshot = filteredSnapshots[filteredSnapshots.length - 1];
   const firstSnapshot = filteredSnapshots[0];

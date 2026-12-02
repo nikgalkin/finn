@@ -147,6 +147,10 @@ export const normalizeRates = (
   if (!(baseRate > 0)) return { ...numericRates, [baseCurrency]: 1 };
   if (baseRate === 1) return numericRates;
 
+  // Legacy RUB-based snapshots may omit their unit quote. Keep it when rebasing.
+  const sourceCurrency = inferRateReferenceCurrency(numericRates);
+  if (!Object.hasOwn(numericRates, sourceCurrency)) numericRates[sourceCurrency] = 1;
+
   return Object.fromEntries(Object.entries(numericRates).map(
     ([currency, rate]) => [currency, rate / baseRate]
   ));

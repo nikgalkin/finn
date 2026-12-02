@@ -14,6 +14,7 @@ interface UseSnapshotDraftProps {
   data: SnapshotDraftData;
   currentMonth: string;
   durationSeconds: number;
+  snapshotRevision: string | null;
   isNew: boolean;
   baseline: {
     data: SnapshotDraftData;
@@ -27,6 +28,7 @@ export function useSnapshotDraft({
   data,
   currentMonth,
   durationSeconds,
+  snapshotRevision,
   isNew,
   baseline
 }: UseSnapshotDraftProps) {
@@ -52,10 +54,11 @@ export function useSnapshotDraft({
       data,
       currentMonth,
       durationSeconds,
+      snapshotRevision: snapshotRevision ?? undefined,
       timestamp: Date.now(),
       changeSummary: baseline ? summarizeSnapshotDraftChanges(baseline, { data, currentMonth }) : undefined
     });
-  }, [isDirty, data, currentMonth, durationSeconds, draftKey, isNew, draftToRestore, baseline]);
+  }, [isDirty, data, currentMonth, durationSeconds, snapshotRevision, draftKey, isNew, draftToRestore, baseline]);
 
   const discardDraft = useCallback(() => {
     removeSnapshotDraft(draftKey);

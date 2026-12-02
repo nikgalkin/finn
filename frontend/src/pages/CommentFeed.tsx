@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ArrowLeftRight, ArrowUpRight, Calendar, Edit, MessageSquare, TrendingUp } from 'lucide-react';
 import { API_URL, getCurrencyColor, getTagColor } from '../types';
@@ -9,10 +9,9 @@ import { useSnapshots } from '../hooks/useSnapshots';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { SnapshotDiffModal } from './components/SnapshotDiffModal';
-import { calculateFlowDecomposition, calculateTotals, convertAmount, extractComments, normalizeSnapshotRates } from '../lib/finance';
+import { calculateFlowDecomposition, calculateTotals, extractComments, normalizeSnapshotRates } from '../lib/finance';
 import { CommentModal } from './components/SnapshotCommentModal';
-import { isTextInputTarget } from '../lib/hotkeys';
-import { toNumber } from '../lib/number';
+import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
 import { DELTA_NEGATIVE_COLOR, DELTA_NEUTRAL_COLOR, DELTA_POSITIVE_COLOR, formatPercent, formatSignedMoney } from '../lib/format';
 import { PageLoader } from './components/PageLoader';
 import { SegmentedControl } from './components/SegmentedControl';
@@ -185,48 +184,6 @@ const renderCommentTags = (comment?: CommentItem) => {
   ));
 };
 
-const buildOrganizationValues = (snapshot: ParsedSnapshot, baseCurrency: string) => {
-  const values: Record<string, number> = {};
-
-  snapshot.data.organizations.forEach(org => {
-    if (!org.name) return;
-    values[org.name] = org.balances.reduce((total, balance) => {
-      return total + convertAmount(toNumber(balance.amount), balance.currency, baseCurrency, snapshot.data.rates);
-    }, 0);
-  });
-
-  return values;
-};
-
-const buildCurrencyValues = (snapshot: ParsedSnapshot, baseCurrency: string) => {
-  const values: Record<string, number> = {};
-
-  snapshot.data.organizations.forEach(org => {
-    org.balances.forEach(balance => {
-      if (!balance.currency) return;
-      values[balance.currency] = (values[balance.currency] || 0) + convertAmount(toNumber(balance.amount), balance.currency, baseCurrency, snapshot.data.rates);
-    });
-  });
-
-  return values;
-};
-
-const buildTagValues = (snapshot: ParsedSnapshot, baseCurrency: string) => {
-  const values: Record<string, number> = {};
-
-  snapshot.data.organizations.forEach(org => {
-    org.balances.forEach(balance => {
-      const amount = convertAmount(toNumber(balance.amount), balance.currency, baseCurrency, snapshot.data.rates);
-      const tags = balance.tags && balance.tags.length > 0 ? balance.tags : ['untagged'];
-      tags.forEach(tag => {
-        values[tag] = (values[tag] || 0) + (amount / tags.length);
-      });
-    });
-  });
-
-  return values;
-};
-
 const getLargestMover = (previousValues: Record<string, number>, currentValues: Record<string, number>) => {
   return Array.from(new Set([...Object.keys(previousValues), ...Object.keys(currentValues)]))
     .map(name => {
@@ -275,6 +232,7 @@ const addCandidate = (items: FeedItem[], item: FeedItem | null) => {
 const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) => {
   const chronological = [...snapshots].sort((a, b) => a.month.localeCompare(b.month));
   const totals = chronological.map(snapshot => calculateTotals(snapshot, baseCurrency).totalBase);
+  const breakdowns = chronological.map(snapshot => buildSnapshotBreakdown(snapshot, baseCurrency));
   const flowByMonth = chronological.map((snapshot, index) => {
     const previous = index > 0 ? chronological[index - 1] : null;
     return previous ? calculateFlowDecomposition(snapshot, previous, baseCurrency) : { organicDelta: 0, fxImpactDelta: 0 };
@@ -305,7 +263,8 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
 
     if (index === 0) return;
 
-    const previous = chronological[index - 1];
+    const previous = breakdowns[index - 1];
+    const current = breakdowns[index];
     const previousTotal = totals[index - 1];
     const currentTotal = totals[index];
     const totalDelta = currentTotal - previousTotal;
@@ -359,9 +318,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       tone: getToneForValue(flow.fxImpactDelta)
     } : null);
 
-    const previousOrgValues = buildOrganizationValues(previous, baseCurrency);
-    const currentOrgValues = buildOrganizationValues(snapshot, baseCurrency);
-    const newOrg = getNewLargestEntry(previousOrgValues, currentOrgValues);
+    const newOrg = getNewLargestEntry(previous.organizations, current.organizations);
     const newEntryThreshold = Math.max(
       absoluteTotal * HIGHLIGHT_RULES.newEntryPercent,
       medianTotalDelta * HIGHLIGHT_RULES.newEntryMedianMultiplier,
@@ -379,7 +336,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       entities: [{ kind: 'organization', name: newOrg[0] }]
     } : null);
 
-    const orgMover = getLargestMover(previousOrgValues, currentOrgValues);
+    const orgMover = getLargestMover(previous.organizations, current.organizations);
     const orgThreshold = Math.max(
       absoluteTotal * HIGHLIGHT_RULES.orgMoverPercent,
       medianTotalDelta * HIGHLIGHT_RULES.orgMoverMedianMultiplier,
@@ -398,9 +355,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       entities: [{ kind: 'organization', name: orgMover.name }]
     } : null);
 
-    const previousCurrencyValues = buildCurrencyValues(previous, baseCurrency);
-    const currentCurrencyValues = buildCurrencyValues(snapshot, baseCurrency);
-    const newCurrency = getNewLargestEntry(previousCurrencyValues, currentCurrencyValues);
+    const newCurrency = getNewLargestEntry(previous.currencies, current.currencies);
     addCandidate(monthlyCandidates, newCurrency && newCurrency[1] >= newEntryThreshold ? {
       id: `${snapshot.month}-new-currency-${newCurrency[0]}`,
       month: snapshot.month,
@@ -412,9 +367,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       entities: [{ kind: 'currency', name: newCurrency[0] }]
     } : null);
 
-    const previousTagValues = buildTagValues(previous, baseCurrency);
-    const currentTagValues = buildTagValues(snapshot, baseCurrency);
-    const tagShift = getLargestShareShift(previousTagValues, currentTagValues);
+    const tagShift = getLargestShareShift(previous.tags, current.tags);
     addCandidate(monthlyCandidates, tagShift
       && tagShift.name !== 'untagged'
       && Math.abs(tagShift.shareDelta) >= HIGHLIGHT_RULES.tagShareDeltaPercentPoints
@@ -507,26 +460,6 @@ export default function CommentFeed() {
   const commentCount = feedItems.filter(item => item.kind === 'comment').length;
   const highlightCount = feedItems.filter(item => item.kind === 'highlight').length;
   const visiblePeriods = useMemo(() => buildFeedPeriods(snapshots, feedItems, mode), [snapshots, feedItems, mode]);
-
-  useEffect(() => {
-    if (!diffModalData) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) return;
-
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        diffHistory.close();
-      } else if (event.code === 'KeyD') {
-        event.preventDefault();
-        diffHistory.toggleOnlyChanges();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [diffHistory, diffModalData]);
 
   const openSnapshot = (item: FeedItem) => {
     if (item.targetOrgName) {

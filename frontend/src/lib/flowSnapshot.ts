@@ -10,6 +10,7 @@ export type FlowSnapshotChange = {
   tag: string;
   label: string;
   delta: number;
+  requiresConfirmation?: true;
 };
 
 export type FlowSnapshotReviewState = {
@@ -54,12 +55,23 @@ const flowLegs = (entry: FlowEntry): FlowSnapshotChange[] => {
 
 export const newFlowSnapshotChanges = (
   saved: FlowEntry[],
-  drafts: ReadonlyArray<{ id?: number }>,
+  drafts: ReadonlyArray<{ id?: number; reviewRecovered?: true }>,
   pending: FlowSnapshotChange[] = []
 ): FlowSnapshotChange[] => {
   const existing = new Set(drafts.map(draft => draft.id));
   const awaitingApplication = new Set(pending.map(change => change.flowId));
-  return saved.filter(entry => !existing.has(entry.id) || awaitingApplication.has(entry.id)).flatMap(flowLegs);
+  const recovered = new Set(drafts.filter(draft => draft.reviewRecovered).map(draft => draft.id));
+  for (const change of pending) {
+    if (change.requiresConfirmation) recovered.add(change.flowId);
+  }
+  return saved
+    .filter(entry => !existing.has(entry.id) || awaitingApplication.has(entry.id) || recovered.has(entry.id))
+    .flatMap(entry => {
+      const changes = flowLegs(entry);
+      return recovered.has(entry.id)
+        ? changes.map(change => ({ ...change, requiresConfirmation: true as const }))
+        : changes;
+    });
 };
 
 const matchKey = (value: string) => value.trim().toLocaleLowerCase();
@@ -100,7 +112,7 @@ export const previewFlowSnapshotAmounts = (
       : change.candidates.length === 1 ? change.candidates[0] : undefined;
     const before = candidate && (updates.get(candidate.key)?.amount ?? candidate.amount);
     const after = before == null ? undefined : before + change.delta;
-    const checked = candidate?.amount != null && (chosen?.checked ?? true);
+    const checked = candidate?.amount != null && (chosen?.checked ?? !change.requiresConfirmation);
     if (checked && after !== undefined && Number.isFinite(after)) {
       const { key, organizationIndex, balanceIndex } = candidate;
       updates.set(key, { organizationIndex, balanceIndex, amount: after });

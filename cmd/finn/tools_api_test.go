@@ -17,44 +17,8 @@ import (
 func newToolsTestDatabase(t *testing.T) *sql.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tools-test.db")
-	db, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { db.Close() })
-
-	_, err = db.Exec(`
-		CREATE TABLE snapshots (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT UNIQUE NOT NULL,
-			data TEXT NOT NULL,
-			duration_seconds INTEGER DEFAULT 0
-		);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-		);
-		CREATE TABLE flow_entries (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			month TEXT NOT NULL,
-			entry_type TEXT NOT NULL,
-			direction TEXT NOT NULL,
-			counterparty TEXT NOT NULL,
-			account TEXT NOT NULL,
-			tag TEXT NOT NULL,
-			currency TEXT NOT NULL,
-			amount REAL NOT NULL,
-			tax_rate REAL NOT NULL,
-			category TEXT NOT NULL,
-			comment TEXT NOT NULL,
-			to_account TEXT NOT NULL,
-			to_tag TEXT NOT NULL,
-			to_currency TEXT NOT NULL,
-			to_amount REAL NOT NULL
-		);
+	db := newMigratedTestDB(t, path)
+	if _, err := db.Exec(`
 		INSERT INTO settings (key, value) VALUES (
 			'master_data',
 			'{"organizations":[{"name":"Bank"}],"currencies":["RUB","USD"],"tags":["cash"],"cashFlow":{"enabled":true}}'
@@ -71,8 +35,7 @@ func newToolsTestDatabase(t *testing.T) *sql.DB {
 			'2026-01', 'external', 'in', 'Employer', 'Bank', 'cash', 'RUB',
 			100, 0, 'salary', '', '', '', '', 0
 		);
-	`)
-	if err != nil {
+	`); err != nil {
 		t.Fatal(err)
 	}
 	return db

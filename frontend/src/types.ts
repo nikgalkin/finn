@@ -32,6 +32,7 @@ export type Snapshot = {
   month: string;
   data: string;
   duration_seconds?: number;
+  revision?: string;
 };
 
 export type ParsedSnapshot = Omit<Snapshot, 'data'> & {

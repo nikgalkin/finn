@@ -375,6 +375,12 @@ func normalizeAIRates(rates map[string]any, baseCurrency string) map[string]any 
 		return normalized
 	}
 
+	// Keep the unit quote of legacy RUB-based snapshots when changing the base.
+	sourceCurrency := inferReferenceCurrency(normalized, "RUB")
+	if _, exists := normalized[sourceCurrency]; !exists {
+		normalized[sourceCurrency] = float64(1)
+	}
+
 	for currency, rate := range normalized {
 		normalized[currency] = numberValue(rate) / baseRate
 	}
@@ -651,47 +657,13 @@ func anonymizeAISnapshot(data *aiSnapshotData, anonymizer *aiOrganizationAnonymi
 }
 
 func loadAICashFlow(db *sql.DB, firstMonth, lastMonth string) ([]aiCashFlowEntry, error) {
-	query := `
-		SELECT month, entry_type, direction, counterparty, account, tag, currency, amount,
-		       tax_rate, category, comment, to_account, to_tag, to_currency, to_amount
-		FROM flow_entries
-	`
-	args := make([]any, 0, 2)
-	conditions := make([]string, 0, 2)
-	if firstMonth != "" {
-		conditions = append(conditions, "month >= ?")
-		args = append(args, firstMonth)
-	}
-	if lastMonth != "" {
-		conditions = append(conditions, "month <= ?")
-		args = append(args, lastMonth)
-	}
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-	query += " ORDER BY month ASC, id ASC"
-
-	rows, err := db.Query(query, args...)
+	flows, err := readFlowEntriesInRange(db, firstMonth, lastMonth)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	entries := make([]aiCashFlowEntry, 0)
-	for rows.Next() {
-		var entry aiCashFlowEntry
-		if err := rows.Scan(
-			&entry.Month, &entry.EntryType, &entry.Direction, &entry.Counterparty,
-			&entry.Account, &entry.Tag, &entry.Currency, &entry.Amount, &entry.TaxRate,
-			&entry.Category, &entry.Comment, &entry.ToAccount, &entry.ToTag, &entry.ToCurrency,
-			&entry.ToAmount,
-		); err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	entries := make([]aiCashFlowEntry, len(flows))
+	for index, flow := range flows {
+		entries[index] = aiCashFlowEntry(flow.FlowEntryRequest)
 	}
 	return entries, nil
 }

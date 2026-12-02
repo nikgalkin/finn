@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
+import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { v4 as uuidv4 } from 'uuid';
 import { API_URL } from '../types';
@@ -12,20 +12,17 @@ import { SnapshotCommentModal } from './components/SnapshotCommentModal';
 import type { ActiveSnapshotComment } from './components/SnapshotCommentModal';
 import { SnapshotEditorHeader } from './components/SnapshotEditorHeader';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
-import type { FlowPeriodDraft } from '../lib/cashFlow';
 import { useSnapshotDraft } from './hooks/useSnapshotDraft';
 import { stripCommentsFromSnapshot, useSnapshotEditorData } from './hooks/useSnapshotEditorData';
-import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
-import { copyFlowPeriodEntries, serializeFlowPeriodEntries } from '../lib/cashFlow';
-import { applySnapshotBalanceAmounts, newFlowSnapshotChanges, type FlowSnapshotReviewState } from '../lib/flowSnapshot';
+import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
+import { fetchFlowEntries } from '../lib/flowApi';
+import { copyFlowPeriodEntries, updateFlowJournal } from '../lib/cashFlow';
+import { applySnapshotBalanceAmounts } from '../lib/flowSnapshot';
 import { fetchLatestCurrencyRates } from '../lib/exchangeRates';
 import { normalizeRates } from '../lib/finance';
 import { normalizeSnapshotAmounts } from '../lib/snapshotAmounts';
-import { removeSnapshotDraft } from '../lib/snapshotDraftStorage';
-import {
-  UNSAVED_NAVIGATION_REQUEST_EVENT,
-  type UnsavedNavigationRequestDetail
-} from '../lib/unsavedNavigation';
+import { removeSnapshotDraft, type SnapshotDraft } from '../lib/snapshotDraftStorage';
+import { missingSnapshotIssue, restoredSnapshotIssue, saveSnapshotDraft, type SnapshotSaveIntent, type SnapshotSaveIssue } from '../lib/snapshotSave';
 
 const previousMonth = (month: string) => {
   const [year, monthNumber] = month.split('-').map(Number);
@@ -52,6 +49,9 @@ export default function SnapshotEdit() {
     originalMonth,
     settings,
     settingsLoaded,
+    snapshotRevision,
+    missingOnLoad,
+    setSnapshotRevision,
     setCurrentMonth,
     setData,
     setDurationSeconds
@@ -62,19 +62,20 @@ export default function SnapshotEdit() {
   const [activeComment, setActiveComment] = useState<ActiveSnapshotComment | null>(null);
 
   const [fetchingRates, setFetchingRates] = useState<'latest' | 'periodStart' | null>(null);
-  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [newBalances, setNewBalances] = useState<Array<{ orgId: string; index: number }>>([]);
   const [recentlyAddedOrgId, setRecentlyAddedOrgId] = useState<string | null>(null);
   const [cashFlowEditor, setCashFlowEditor] = useState<{
     month: string;
     entries: FlowEntry[];
-    previousEntries: ReturnType<typeof copyFlowPeriodEntries>;
-    snapshotReview?: FlowSnapshotReviewState;
   } | null>(null);
   const [cashFlowLoading, setCashFlowLoading] = useState(false);
-  const [cashFlowSaving, setCashFlowSaving] = useState(false);
-  const [cashFlowError, setCashFlowError] = useState('');
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [saveIssue, setSaveIssue] = useState<SnapshotSaveIssue | null>(null);
+  const [sourceDeleted, setSourceDeleted] = useState(false);
+  const [saveAsNew, setSaveAsNew] = useState(false);
+  const sourceMissing = missingOnLoad || sourceDeleted;
+  const creatingFromDraft = sourceMissing || saveAsNew;
+  const visibleSaveIssue = saveIssue ?? (sourceMissing ? missingSnapshotIssue : null);
 
   const orgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const addOrganizationFocusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,84 +94,36 @@ export default function SnapshotEdit() {
     data,
     currentMonth,
     durationSeconds,
+    snapshotRevision,
     isNew: isNew || isCopy,
     baseline: draftBaseline
   });
 
-  useEscapeToDashboard({
-    blocked: !!activeComment || !!cashFlowEditor || cashFlowLoading || showLeaveConfirm,
-    confirmWhen: isDirty,
-    confirmMessage: 'This snapshot has unsaved changes. Leave without saving?',
-    onConfirmRequired: () => setShowLeaveConfirm(true)
+  const { pendingNavigation, cancelLeave } = useUnsavedNavigation({
+    isDirty,
+    escapeBlocked: Boolean(activeComment || cashFlowEditor || cashFlowLoading)
   });
-
-  useEffect(() => {
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (isDirty) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isDirty]);
-
-  useEffect(() => {
-    const handleInternalLinkClick = (event: MouseEvent) => {
-      if (!isDirty || showLeaveConfirm || event.defaultPrevented || event.button !== 0) return;
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-
-      const anchor = (event.target as Element | null)?.closest('a[href]') as HTMLAnchorElement | null;
-      if (!anchor || anchor.target === '_blank') return;
-
-      const url = new URL(anchor.href, window.location.href);
-      if (url.origin !== window.location.origin || !url.hash.startsWith('#/')) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      setPendingNavigation(url.hash.slice(1));
-      setShowLeaveConfirm(true);
-    };
-
-    document.addEventListener('click', handleInternalLinkClick, true);
-    return () => document.removeEventListener('click', handleInternalLinkClick, true);
-  }, [isDirty, showLeaveConfirm]);
-
-  useEffect(() => {
-    const handleNavigationRequest = (event: Event) => {
-      const route = (event as CustomEvent<UnsavedNavigationRequestDetail>).detail?.route;
-      if (!route) return;
-      setPendingNavigation(route);
-      setShowLeaveConfirm(true);
-    };
-
-    window.addEventListener(UNSAVED_NAVIGATION_REQUEST_EVENT, handleNavigationRequest);
-    return () => window.removeEventListener(UNSAVED_NAVIGATION_REQUEST_EVENT, handleNavigationRequest);
-  }, []);
 
   useEffect(() => () => {
     if (addOrganizationFocusTimer.current) clearTimeout(addOrganizationFocusTimer.current);
   }, []);
 
-  const handleRestoreDraft = () => {
-    if (draftToRestore) {
-      setNewBalances([]);
-      setData(draftToRestore.data);
-      setCurrentMonth(draftToRestore.currentMonth);
-      setDurationSeconds(draftToRestore.durationSeconds || 0);
-      setDraftToRestore(null);
+  const restoreDraft = useCallback((draft: SnapshotDraft) => {
+    setNewBalances([]);
+    setData(draft.data);
+    setCurrentMonth(draft.currentMonth);
+    setDurationSeconds(draft.durationSeconds);
+    if (!isNew && !isCopy) {
+      setSaveIssue(restoredSnapshotIssue(originalMonth, snapshotRevision, draft.snapshotRevision));
+      setSnapshotRevision(draft.snapshotRevision ?? '');
     }
-  };
+    setDraftToRestore(null);
+  }, [isNew, isCopy, originalMonth, snapshotRevision, setData, setCurrentMonth, setDurationSeconds, setSnapshotRevision, setDraftToRestore]);
 
   useEffect(() => {
     if (loading || !initialDataHash || !restoreDraftOnOpen) return;
 
-    if (draftToRestore) {
-      setData(draftToRestore.data);
-      setCurrentMonth(draftToRestore.currentMonth);
-      setDurationSeconds(draftToRestore.durationSeconds || 0);
-      setDraftToRestore(null);
-    }
+    if (draftToRestore) restoreDraft(draftToRestore);
 
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [
@@ -180,11 +133,8 @@ export default function SnapshotEdit() {
     location.pathname,
     location.search,
     navigate,
-    restoreDraftOnOpen,
-    setCurrentMonth,
-    setData,
-    setDraftToRestore,
-    setDurationSeconds
+    restoreDraft,
+    restoreDraftOnOpen
   ]);
 
   const handleDiscardDraft = () => {
@@ -196,8 +146,7 @@ export default function SnapshotEdit() {
   const leaveEditor = (removeDraft: boolean) => {
     const target = pendingNavigation || '/';
     if (removeDraft) discardDraft();
-    setShowLeaveConfirm(false);
-    setPendingNavigation(null);
+    cancelLeave();
     navigate(target);
   };
 
@@ -216,6 +165,9 @@ export default function SnapshotEdit() {
   useEffect(() => {
     setInitialDataHash('');
     setDraftBaseline(null);
+    setSaveIssue(null);
+    setSourceDeleted(false);
+    setSaveAsNew(false);
   }, [draftKey]);
 
   useEffect(() => {
@@ -274,26 +226,9 @@ export default function SnapshotEdit() {
   const openCashFlowEditor = async () => {
     if (cashFlowLoading || !currentMonth) return;
     setCashFlowLoading(true);
-    setCashFlowError('');
     try {
-      const response = await fetch(`${API_URL}/flows`);
-      if (!response.ok) throw new Error('Could not load Cash Flow.');
-      const entries = (await response.json() as FlowEntry[] || []).map(entry => ({
-        ...entry,
-        entryType: entry.entryType || 'external' as const,
-        account: entry.account || '',
-        taxRate: entry.taxRate || 0,
-        toAccount: entry.toAccount || '',
-        toCurrency: entry.toCurrency || '',
-        toAmount: entry.toAmount || 0
-      }));
-      setCashFlowEditor({
-        month: currentMonth,
-        entries: entries
-          .filter(entry => entry.month === currentMonth)
-          .sort((left, right) => right.id - left.id),
-        previousEntries: copyFlowPeriodEntries(entries, previousMonth(currentMonth))
-      });
+      const entries = await fetchFlowEntries();
+      setCashFlowEditor({ month: currentMonth, entries });
     } catch (error) {
       window.alert(error instanceof Error ? error.message : 'Could not load Cash Flow.');
     } finally {
@@ -301,39 +236,12 @@ export default function SnapshotEdit() {
     }
   };
 
-  const saveCashFlowPeriod = async (drafts: FlowPeriodDraft[]) => {
-    if (!cashFlowEditor || cashFlowSaving) return;
-    setCashFlowSaving(true);
-    setCashFlowError('');
-    try {
-      const reviewEnabled = settings.cashFlow?.enabled && settings.cashFlow.applyToSnapshot !== false;
-      const response = await fetch(`${API_URL}/flows/months/${cashFlowEditor.month}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          entries: serializeFlowPeriodEntries(drafts)
-        })
-      });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null) as { error?: string } | null;
-        throw new Error(payload?.error || 'Could not save the Cash Flow period.');
-      }
-      const saved = await response.json() as FlowEntry[];
-      const changes = reviewEnabled
-        ? newFlowSnapshotChanges(saved, drafts, cashFlowEditor.snapshotReview?.changes) : [];
-      setCashFlowEditor(changes.length ? {
-        ...cashFlowEditor,
-        entries: saved,
-        snapshotReview: { changes, targetMonth: cashFlowEditor.snapshotReview?.targetMonth, reviewing: true }
-      } : null);
-    } catch (error) {
-      setCashFlowError(error instanceof Error ? error.message : 'Could not save the Cash Flow period.');
-    } finally {
-      setCashFlowSaving(false);
+  const handleSave = async (intent: SnapshotSaveIntent = creatingFromDraft ? 'create' : 'save') => {
+    if (savingSnapshot || (intent === 'create' && draftToRestore)) return;
+    if (intent === 'create' && !creatingFromDraft) {
+      setSaveAsNew(true);
+      setSaveIssue(null);
     }
-  };
-
-  const handleSave = () => {
     const organizationNames = data.organizations
       .map(org => org.name.trim().toLocaleLowerCase())
       .filter(Boolean);
@@ -385,8 +293,6 @@ export default function SnapshotEdit() {
       return;
     }
 
-    const isEditing = !isNew && !isCopy;
-
     const snapshotData: SnapshotData = {
       ...data,
       rates: normalizedRates,
@@ -398,78 +304,31 @@ export default function SnapshotEdit() {
         return { ...org, country: configured?.country };
       })
     };
-    const requestBody = JSON.stringify({ month: currentMonth, data: JSON.stringify(snapshotData), duration_seconds: durationSeconds });
-
-    if (!isEditing) {
-      const createSnapshot = () => {
-        fetch(`${API_URL}/snapshots`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: requestBody
-        })
-          .then(res => {
-            if (res.ok) completeSave();
-            else if (res.status === 409) {
-              alert(`A snapshot for "${currentMonth}" already exists. Change the month or use Edit instead.`);
-            } else {
-              alert('Failed to save');
-            }
-          });
-      };
-
-      const overwriteSnapshot = () => {
-        fetch(`${API_URL}/snapshots/${currentMonth}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: requestBody
-        })
-          .then(res => {
-            if (res.ok) completeSave();
-            else alert('Failed to overwrite snapshot');
-          });
-      };
-
-      fetch(`${API_URL}/snapshots/${currentMonth}`)
-        .then(res => {
-          if (res.ok) {
-            const typed = window.prompt(
-              `A snapshot for "${currentMonth}" already exists.\n\nTo overwrite it, type the month name (${currentMonth}):`
-            );
-            if (typed === currentMonth) overwriteSnapshot();
-            else if (typed !== null) alert('Month name did not match. Overwrite cancelled.');
-          } else {
-            createSnapshot();
-          }
-        })
-        .catch(() => createSnapshot());
-      return;
-    }
-
-    if (currentMonth !== originalMonth) {
-      fetch(`${API_URL}/snapshots/${originalMonth}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: requestBody
-      })
-        .then(res => {
-          if (res.status === 409) {
-            alert(`A snapshot for "${currentMonth}" already exists. Please choose a different month.`);
-          } else if (res.ok) {
-            completeSave();
-          } else {
-            alert('Failed to save');
-          }
-        });
-    } else {
-      fetch(`${API_URL}/snapshots/${originalMonth}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: requestBody
-      })
-        .then(res => {
-          if (res.ok) completeSave();
-          else alert('Failed to save');
-        });
+    setSavingSnapshot(true);
+    try {
+      const result = await saveSnapshotDraft({
+        url: `${API_URL}/snapshots`,
+        snapshot: {
+          month: currentMonth,
+          data: JSON.stringify(snapshotData),
+          duration_seconds: durationSeconds
+        },
+        originalMonth: isNew || isCopy ? undefined : originalMonth,
+        revision: snapshotRevision,
+        intent,
+        confirmReplacement: targetMonth => window.prompt(
+          `This will replace the saved snapshot for ${targetMonth} with the open draft. To confirm, type ${targetMonth}.`
+        )
+      });
+      if (result.status === 'saved') completeSave();
+      if (result.status === 'failed') {
+        setSaveIssue(result.issue);
+        if (result.issue.sourceMissing) setSourceDeleted(true);
+      }
+    } catch (failure) {
+      setSaveIssue({ message: failure instanceof Error ? failure.message : 'Could not save the snapshot.' });
+    } finally {
+      setSavingSnapshot(false);
     }
   };
 
@@ -774,7 +633,7 @@ export default function SnapshotEdit() {
       {draftToRestore && (
         <DraftRestoreBanner
           draftTimestamp={draftToRestore.timestamp}
-          onRestore={handleRestoreDraft}
+          onRestore={() => restoreDraft(draftToRestore)}
           onDiscard={handleDiscardDraft}
         />
       )}
@@ -803,25 +662,44 @@ export default function SnapshotEdit() {
         isDirty={isDirty}
         cashFlowEnabled={!!settings.cashFlow?.enabled}
         cashFlowLoading={cashFlowLoading}
+        saving={savingSnapshot}
+        saveLabel={creatingFromDraft ? 'Save as new snapshot' : undefined}
+        saveDisabled={creatingFromDraft && Boolean(draftToRestore)}
         onOpenMonthlyComment={() => setActiveComment({ type: 'month', text: data.comment || '', initialText: data.comment || '', title: 'Monthly Note' })}
         onOpenCashFlow={() => void openCashFlowEditor()}
-        onSave={handleSave}
+        onSave={() => void handleSave()}
       />
+
+      {visibleSaveIssue && (
+        <div className="glass-panel p-4 mb-4">
+          <p role="alert">{visibleSaveIssue.message}</p>
+          {visibleSaveIssue.reviewMonth && (
+            <div className="flex items-center gap-2">
+              <a className="btn" href={`#/snapshot/${encodeURIComponent(visibleSaveIssue.reviewMonth)}`} target="_blank" rel="noopener">
+                Open saved snapshot
+              </a>
+              <button type="button" className="btn" disabled={savingSnapshot || Boolean(draftToRestore)} onClick={() => void handleSave('create')}>
+                Save as new snapshot
+              </button>
+              <button type="button" className="btn" disabled={savingSnapshot} onClick={() => void handleSave('replace')}>
+                Replace saved snapshot…
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {cashFlowEditor && (
         <FlowPeriodModal
           key={`snapshot-cash-flow-${cashFlowEditor.month}`}
           month={cashFlowEditor.month}
-          entries={cashFlowEditor.entries}
-          copyPreviousEntries={cashFlowEditor.previousEntries}
+          journal={cashFlowEditor.entries}
+          copyPreviousEntries={copyFlowPeriodEntries(cashFlowEditor.entries, previousMonth(cashFlowEditor.month))}
           balanceOrganizations={data.organizations}
           settings={settings}
-          appendBlank={cashFlowEditor.entries.length === 0}
-          lockMonth
-          saving={cashFlowSaving}
-          error={cashFlowError}
-          snapshotReview={cashFlowEditor.snapshotReview}
-          onBackFromSnapshot={snapshotReview => setCashFlowEditor(previous => previous && { ...previous, snapshotReview })}
+          onEntriesChange={update => setCashFlowEditor(previous => previous && {
+            ...previous, entries: updateFlowJournal(previous.entries, update)
+          })}
           snapshotDraft={{
             organizations: data.organizations,
             onApply: amounts => setData(previous => ({
@@ -829,13 +707,7 @@ export default function SnapshotEdit() {
               organizations: applySnapshotBalanceAmounts(previous.organizations, amounts)
             }))
           }}
-          onMonthChange={() => undefined}
-          onClose={() => {
-            if (cashFlowSaving) return;
-            setCashFlowEditor(null);
-            setCashFlowError('');
-          }}
-          onSave={drafts => void saveCashFlowPeriod(drafts)}
+          onClose={() => setCashFlowEditor(null)}
         />
       )}
 
@@ -881,13 +753,10 @@ export default function SnapshotEdit() {
         />
       )}
 
-      {showLeaveConfirm && (
+      {pendingNavigation !== null && (
         <ConfirmLeaveModal
           message="This snapshot has unsaved changes. You can keep a draft for 90 days or discard it before leaving."
-          onCancel={() => {
-            setShowLeaveConfirm(false);
-            setPendingNavigation(null);
-          }}
+          onCancel={cancelLeave}
           secondaryAction={{ label: 'Leave & keep draft', onClick: () => leaveEditor(false) }}
           confirmLabel="Discard & leave"
           onConfirm={() => leaveEditor(true)}

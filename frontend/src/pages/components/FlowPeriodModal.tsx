@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
-import { getCurrencyColor, getTagColor } from '../../types';
+import { API_URL, getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import { flowAccountBalances, flowBalanceChoices, selectFlowBalance } from '../../lib/cashFlow';
-import type { FlowBalanceOrganization, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
-import type { FlowSnapshotChange, FlowSnapshotReviewState } from '../../lib/flowSnapshot';
+import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
+import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
+import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
+import { newFlowSnapshotChanges, type FlowSnapshotChange, type FlowSnapshotReviewState } from '../../lib/flowSnapshot';
+import { fetchFlowEntries, readFlowError } from '../../lib/flowApi';
 import { AmountFieldHelp, AmountInput } from './AmountInput';
 import { AppSelect, type AppSelectOption } from './AppSelect';
 import { HelpTooltip } from './HelpTooltip';
@@ -19,23 +21,18 @@ import { FlowSnapshotReview, type FlowSnapshotDraft } from './FlowSnapshotReview
 
 type FlowPeriodModalProps = {
   month: string;
-  entries: FlowEntry[];
+  journal: FlowEntry[];
   seedEntries?: FlowPeriodSeed[];
   categorySuggestions?: string[];
   balanceOrganizations?: readonly FlowBalanceOrganization[];
   settings: AppSettings;
   appendBlank?: boolean;
   focusEntryID?: number;
-  lockMonth?: boolean;
   copyPreviousEntries?: FlowPeriodSeed[];
-  saving: boolean;
-  error: string;
-  snapshotReview?: FlowSnapshotReviewState;
   snapshotDraft?: FlowSnapshotDraft;
-  onBackFromSnapshot: (review: FlowSnapshotReviewState) => void;
-  onMonthChange: (month: string) => void;
+  onEntriesChange: (update: FlowJournalUpdate) => void;
+  onMonthChange?: (month: string, seedEntries?: FlowPeriodSeed[]) => void;
   onClose: () => void;
-  onSave: (drafts: FlowPeriodDraft[]) => void;
 };
 
 const NO_CATEGORY_OPTION = 'No category';
@@ -79,25 +76,6 @@ const emptyDraft = (currency: string): FlowPeriodDraft => ({
   toAmount: ''
 });
 
-const entryToDraft = (entry: FlowEntry): FlowPeriodDraft => ({
-  clientID: `entry-${entry.id}`,
-  id: entry.id,
-  entryType: entry.entryType || 'external',
-  direction: entry.direction,
-  counterparty: entry.counterparty,
-  account: entry.account || '',
-  tag: entry.tag || '',
-  currency: entry.currency,
-  amount: String(entry.amount),
-  taxRate: entry.taxRate || 0,
-  category: entry.category,
-  comment: entry.comment,
-  toAccount: entry.toAccount || '',
-  toTag: entry.toTag || '',
-  toCurrency: entry.toCurrency || entry.currency,
-  toAmount: entry.toAmount ? String(entry.toAmount) : ''
-});
-
 const seedToDraft = (entry: FlowPeriodSeed): FlowPeriodDraft => ({
   ...entry,
   clientID: draftID(),
@@ -124,43 +102,77 @@ const isUntouchedBlankDraft = (draft: FlowPeriodDraft, currency: string) => (
   && draft.toAmount === ''
 );
 
+type PeriodRecovery = {
+  latest: FlowEntry[];
+  items: ReturnType<typeof mergeFlowPeriodDrafts>;
+  choices: FlowPeriodMergeChoices;
+};
+
+function ConflictMovement({ draft }: { draft?: FlowPeriodDraft }) {
+  if (!draft) return <span className="block mt-2">Delete movement</span>;
+  const account = (name: string, tag: string) => [name, tag].filter(Boolean).join(' · ');
+  return (
+    <span className="block mt-2" style={{ overflowWrap: 'anywhere' }}>
+      {draft.entryType === 'transfer' ? (
+        <>
+          <span className="block">{account(draft.account, draft.tag)} → {account(draft.toAccount, draft.toTag)}</span>
+          <span className="block">{draft.amount} {draft.currency} → {draft.toAmount} {draft.toCurrency}</span>
+        </>
+      ) : (
+        <>
+          <span className="block">{draft.direction === 'in' ? 'From' : 'To'} {draft.counterparty}</span>
+          <span className="block">{draft.amount} {draft.currency}{Number(draft.taxRate) > 0 && ` · ${draft.taxRate}% tax`}</span>
+          {[account(draft.account, draft.tag), draft.category].filter(Boolean).join(' · ')}
+        </>
+      )}
+      <span className="block" style={{ whiteSpace: 'pre-wrap' }}>{draft.comment || 'No comment'}</span>
+    </span>
+  );
+}
+
 export function FlowPeriodModal({
   month,
-  entries,
+  journal,
   seedEntries = [],
   categorySuggestions = [],
   balanceOrganizations = NO_BALANCE_ORGANIZATIONS,
   settings,
   appendBlank = false,
   focusEntryID,
-  lockMonth = false,
   copyPreviousEntries,
-  saving,
-  error,
-  snapshotReview,
   snapshotDraft,
-  onBackFromSnapshot,
+  onEntriesChange,
   onMonthChange,
-  onClose,
-  onSave
+  onClose
 }: FlowPeriodModalProps) {
+  const entries = journal.filter(entry => entry.month === month);
   const defaultCurrency = settings.baseCurrency || settings.currencies[0] || 'RUB';
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<{ message: string; conflict?: boolean }>();
+  const [snapshotReview, setSnapshotReview] = useState<FlowSnapshotReviewState>();
+  const conflict = saveError?.conflict;
   const snapshotChanges = snapshotReview?.reviewing ? snapshotReview.changes : undefined;
   const [drafts, setDrafts] = useState<FlowPeriodDraft[]>(() => {
     const initial = [
-      ...entries.map(entryToDraft),
+      ...entries.map(flowEntryToPeriodDraft),
       ...seedEntries.map(seedToDraft)
     ];
     if (appendBlank || initial.length === 0) initial.push(emptyDraft(defaultCurrency));
     return initial;
   });
   const initialDrafts = useRef(JSON.stringify(drafts));
+  const expectedEntries = useRef(entries);
+  const unconfirmedDrafts = useRef<readonly FlowPeriodDraft[]>([]);
+  const knownBeforeUnconfirmed = useRef(new Set<number>());
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollToEnd = useRef(false);
   const pendingScrollToDraft = useRef<string | null>(null);
   const [validationError, setValidationError] = useState('');
   const [commentEditor, setCommentEditor] = useState<{ clientID: string; text: string } | null>(null);
   const [copiedPrevious, setCopiedPrevious] = useState(false);
+  const [recovery, setRecovery] = useState<PeriodRecovery | null>(null);
+  const [loadingLatest, setLoadingLatest] = useState(false);
+  const [rebaseNotice, setRebaseNotice] = useState('');
   const dirty = JSON.stringify(drafts) !== initialDrafts.current;
 
   const counterpartyOptions = useMemo(() => Array.from(new Set([
@@ -206,18 +218,57 @@ export function FlowPeriodModal({
   };
 
   const requestClose = () => {
-    if (saving) return;
+    if (saving || loadingLatest) return;
+    if (recovery) {
+      setRecovery(null);
+      return;
+    }
     if (dirty && !window.confirm('Discard unsaved Cash Flow changes?')) return;
     onClose();
   };
 
   const backFromSnapshot = (changes: FlowSnapshotChange[], targetMonth: string) => {
-    const savedDrafts = entries.map(entryToDraft);
+    const savedDrafts = entries.map(flowEntryToPeriodDraft);
+    expectedEntries.current = entries;
     initialDrafts.current = JSON.stringify(savedDrafts);
     setDrafts(savedDrafts);
     setValidationError('');
-    onBackFromSnapshot({ changes, targetMonth, reviewing: false });
+    setSnapshotReview({ changes, targetMonth, reviewing: false });
     requestAnimationFrame(() => document.getElementById('cash-flow-period-title')?.focus());
+  };
+
+  const applyRebase = (latest: FlowEntry[], merged: FlowPeriodDraft[]) => {
+    expectedEntries.current = latest;
+    const unsavedIDs = new Set(merged.filter(draft => draft.id === undefined).map(draft => draft.clientID));
+    unconfirmedDrafts.current = unconfirmedDrafts.current.filter(draft => unsavedIDs.has(draft.clientID));
+    initialDrafts.current = JSON.stringify(latest.map(flowEntryToPeriodDraft));
+    setDrafts(merged);
+    setRecovery(null);
+    setValidationError('');
+    setSaveError(undefined);
+    setRebaseNotice('Saved changes loaded. Review the merged period, then save.');
+  };
+
+  const loadLatestForRebase = async () => {
+    setLoadingLatest(true);
+    setValidationError('');
+    try {
+      const fresh = await fetchFlowEntries();
+      onEntriesChange({ entries: fresh });
+      const latest = fresh.filter(entry => entry.month === month);
+      const expectedIDs = new Set(expectedEntries.current.map(entry => entry.id));
+      const otherMonths = fresh.filter(entry => entry.month !== month && (
+        expectedIDs.has(entry.id) || (unconfirmedDrafts.current.length > 0 && !knownBeforeUnconfirmed.current.has(entry.id))
+      ));
+      const items = mergeFlowPeriodDrafts(expectedEntries.current, drafts, latest, unconfirmedDrafts.current, otherMonths);
+      const merged = resolveFlowPeriodMerge(items, {});
+      if (merged) applyRebase(latest, merged);
+      else setRecovery({ latest, items, choices: {} });
+    } catch (failure) {
+      setValidationError(failure instanceof Error ? failure.message : 'Could not load the saved month.');
+    } finally {
+      setLoadingLatest(false);
+    }
   };
 
   useEffect(() => {
@@ -258,7 +309,7 @@ export function FlowPeriodModal({
 
   const copyDraft = (draft: FlowPeriodDraft) => {
     if (saving) return;
-    const { id: _id, ...values } = draft;
+    const { id: _id, reviewRecovered: _reviewRecovered, ...values } = draft;
     const copy = { ...values, clientID: draftID() };
     pendingScrollToDraft.current = copy.clientID;
     setDrafts(current => current.flatMap(item => item.clientID === draft.clientID ? [item, copy] : [item]));
@@ -293,12 +344,12 @@ export function FlowPeriodModal({
   };
 
   const changeMonth = (nextMonth: string) => {
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextMonth)) return false;
+    if (!onMonthChange || saving || !/^\d{4}-(0[1-9]|1[0-2])$/.test(nextMonth)) return false;
     if (nextMonth === month) return true;
     if (dirty && !window.confirm('Switch month and discard unsaved changes?')) {
       return false;
     }
-    onMonthChange(nextMonth);
+    onMonthChange(nextMonth, snapshotReview ? undefined : seedEntries);
     return true;
   };
 
@@ -306,9 +357,9 @@ export function FlowPeriodModal({
     if (!changeMonth(input.value)) input.value = month;
   };
 
-  const submit = (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || snapshotChanges) return;
+    if (saving || snapshotChanges || conflict || loadingLatest || recovery) return;
     const invalidIndex = drafts.findIndex(draft => {
       const amount = Number(draft.amount);
       const taxRate = Number(draft.taxRate);
@@ -325,7 +376,38 @@ export function FlowPeriodModal({
       setValidationError(`Movement ${invalidIndex + 1}: check its accounts, amounts, currencies, counterparty, and tax rate.`);
       return;
     }
-    onSave(drafts);
+    setSaving(true);
+    setSaveError(undefined);
+    const fallback = 'Could not save the Cash Flow period.';
+    const recoverUnconfirmedSave = () => {
+      if (!unconfirmedDrafts.current.length) knownBeforeUnconfirmed.current = new Set(journal.map(entry => entry.id));
+      unconfirmedDrafts.current = [...unconfirmedDrafts.current, ...drafts.filter(draft => draft.id === undefined)];
+      setSaveError({ message: 'Could not confirm the save. Load the saved month and merge before retrying.', conflict: true });
+    };
+    try {
+      const response = await fetch(`${API_URL}/flows/months/${month}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedEntries: expectedEntries.current, entries: serializeFlowPeriodEntries(drafts) })
+      });
+      if (!response.ok) {
+        if (response.status >= 500) recoverUnconfirmedSave();
+        else setSaveError({ message: await readFlowError(response, fallback), conflict: response.status === 409 });
+        return;
+      }
+      const saved = await response.json() as FlowEntry[];
+      unconfirmedDrafts.current = [];
+      const changes = settings.cashFlow?.enabled === true && settings.cashFlow.applyToSnapshot !== false
+        ? newFlowSnapshotChanges(saved, drafts, snapshotReview?.changes)
+        : [];
+      onEntriesChange({ entries: saved, month });
+      if (changes.length) setSnapshotReview({ changes, targetMonth: snapshotReview?.targetMonth, reviewing: true });
+      else onClose();
+    } catch {
+      recoverUnconfirmedSave();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const renderEditor = () => {
@@ -353,8 +435,8 @@ export function FlowPeriodModal({
                 event.preventDefault();
                 commitMonthInput(event.currentTarget);
               }}
-              disabled={saving || lockMonth}
-              title={lockMonth ? 'This month is linked to the snapshot period.' : undefined}
+              disabled={saving || !onMonthChange}
+              title={onMonthChange ? undefined : 'This month is linked to the snapshot period.'}
             />
           </div>
           <div className="cash-flow-period-header-info">
@@ -388,7 +470,7 @@ export function FlowPeriodModal({
           </div>
         </div>
 
-        <div className="cash-flow-period-list" ref={listRef}>
+        <div className="cash-flow-period-list" ref={listRef} inert={saving}>
           {drafts.length === 0 ? (
             <div className="cash-flow-period-empty">This month will be empty after saving.</div>
           ) : rows.map(({ draft, source, destination }, index) => (
@@ -509,13 +591,107 @@ export function FlowPeriodModal({
           ))}
         </div>
 
-        {(validationError || error) && <div className="cash-flow-period-error">{validationError || error}</div>}
+        {(validationError || saveError) && (
+          <div className="cash-flow-period-error">
+            <span role="alert">{validationError || saveError?.message}</span>
+            {conflict && (
+              <button type="button" className="btn mt-2" onClick={() => void loadLatestForRebase()}>
+                Load saved month and merge
+              </button>
+            )}
+          </div>
+        )}
+        {rebaseNotice && !validationError && !saveError && (
+          <p role="status" className="px-4 mt-2">{rebaseNotice}</p>
+        )}
         <div className="cash-flow-period-footer">
           <button type="button" className="btn" onClick={requestClose} disabled={saving}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
+          <button type="submit" className="btn btn-primary" disabled={saving || conflict}>
             {saving ? <Spinner label="Saving Cash Flow period" size={16} /> : <Save size={16} />} Save period
           </button>
         </div>
+      </>
+    );
+  };
+
+  const renderRecovery = () => {
+    const merged = recovery && resolveFlowPeriodMerge(recovery.items, recovery.choices);
+    const selectedTargets = new Set(Object.values(recovery?.choices ?? {}));
+    return (
+      <>
+        <div className="cash-flow-period-header">
+          <h3 id="cash-flow-period-recovery-title">{loadingLatest ? 'Loading saved month' : 'Resolve Cash Flow conflicts'}</h3>
+        </div>
+        {loadingLatest && <div className="cash-flow-period-empty"><Spinner label="Loading saved Cash Flow month" /></div>}
+        {recovery && (
+          <>
+            <div className="cash-flow-period-list">
+              {recovery.items.flatMap(item => {
+                if ('draft' in item) return [];
+                const { id, mine, saved, matchingNew, unconfirmed } = item.conflict;
+                if (unconfirmed) {
+                  const choice = recovery.choices[id];
+                  const { candidates, moved } = unconfirmed;
+                  return (
+                    <fieldset key={id} className="glass-panel p-3 mb-4">
+                      <legend>{moved ? `Matching movement in ${formatMonth(moved.month)}` : 'This draft may already have been saved'}</legend>
+                      <ConflictMovement draft={mine} />
+                      <label className="block mt-2">
+                        Recovery action
+                        <select className="input" value={choice ?? ''} onChange={event => {
+                          const value = event.currentTarget.value;
+                          const next: FlowPeriodMergeChoice | undefined = value === 'mine' || value === 'saved'
+                            ? value : Number(value) || undefined;
+                          setRecovery({ ...recovery, choices: { ...recovery.choices, [id]: next } });
+                        }}>
+                          <option value="">Choose an action</option>
+                          <option value="saved">{moved ? `Leave movement #${moved.id} in ${formatMonth(moved.month)}` : 'Keep saved movements and skip this draft'}</option>
+                          {candidates.map(candidate => (
+                            <option key={candidate.id} value={candidate.id}
+                              disabled={choice !== candidate.id && selectedTargets.has(candidate.id)}>
+                              {`Apply draft edits to #${candidate.id} · ${candidate.amount} ${candidate.currency} · ${candidate.account || candidate.counterparty}`}
+                            </option>
+                          ))}
+                          <option value="mine">Save as separate movement</option>
+                        </select>
+                      </label>
+                      {typeof choice === 'number' && <ConflictMovement draft={candidates.find(candidate => candidate.id === choice)} />}
+                    </fieldset>
+                  );
+                }
+                const options = matchingNew
+                  ? ([['mine', 'Keep both movements', matchingNew], ['saved', 'Use the saved movement', saved]] as const)
+                  : ([['mine', 'My changes', mine], ['saved', 'Saved changes', saved]] as const);
+                const title = matchingNew ? 'A saved movement matches your new draft'
+                  : saved?.reviewRecovered ? `Review movement #${id} from an unconfirmed save` : `Movement #${id}`;
+                return (
+                  <fieldset key={id} className="mb-4">
+                    <legend>{title}</legend>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '12px' }}>
+                      {options.map(([choice, label, draft]) => (
+                        <label key={choice} className="glass-panel p-3">
+                          <input
+                            type="radio"
+                            name={`flow-conflict-${id}`}
+                            checked={recovery.choices[id] === choice}
+                            onChange={() => setRecovery({ ...recovery, choices: { ...recovery.choices, [id]: choice } })}
+                          /> {label}
+                          <ConflictMovement draft={draft} />
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                );
+              })}
+            </div>
+            <div className="cash-flow-period-footer">
+              <button type="button" className="btn" onClick={() => setRecovery(null)}>Back to draft</button>
+              <button type="button" className="btn btn-primary" disabled={!merged} onClick={() => merged && applyRebase(recovery.latest, merged)}>
+                Apply choices
+              </button>
+            </div>
+          </>
+        )}
       </>
     );
   };
@@ -528,7 +704,7 @@ export function FlowPeriodModal({
         className={snapshotChanges ? 'glass-panel cash-flow-import-modal flow-snapshot-modal' : 'glass-panel cash-flow-period-modal'}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={snapshotChanges ? 'flow-snapshot-title' : 'cash-flow-period-title'}
+        aria-labelledby={snapshotChanges ? 'flow-snapshot-title' : recovery || loadingLatest ? 'cash-flow-period-recovery-title' : 'cash-flow-period-title'}
         onSubmit={submit}
       >
         {snapshotChanges ? (
@@ -540,7 +716,7 @@ export function FlowPeriodModal({
             onBack={backFromSnapshot}
             onClose={onClose}
           />
-        ) : renderEditor()}
+        ) : recovery || loadingLatest ? renderRecovery() : renderEditor()}
       </form>
     </div>
   );

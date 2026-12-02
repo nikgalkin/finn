@@ -49,6 +49,7 @@ test('lists valid legacy drafts newest first and builds routes', () => {
 
   assert.deepEqual(drafts.map(draft => draft.route), ['/snapshot/copy/2026-06', '/snapshot/new']);
   assert.ok(drafts.every(draft => draft.version === 1));
+  assert.ok(drafts.every(draft => draft.snapshotRevision === undefined));
 });
 
 test('removes malformed snapshot drafts without affecting unrelated local storage', () => {
@@ -74,7 +75,7 @@ test('removes only the selected snapshot draft', () => {
   assert.ok(storage.getItem(keptKey));
 });
 
-test('preserves a valid compact change summary', () => {
+test('preserves the original revision and compact change summary', () => {
   const storage = new MemoryStorage();
   const key = 'finn_draft_2026-07';
   const changeSummary = {
@@ -89,7 +90,12 @@ test('preserves a valid compact change summary', () => {
     monthChanged: false
   };
 
-  writeSnapshotDraft(key, { data, currentMonth: '2026-07', durationSeconds: 10, timestamp: NOW, changeSummary }, storage);
+  writeSnapshotDraft(key, {
+    data, currentMonth: '2026-07', durationSeconds: 10, timestamp: NOW,
+    snapshotRevision: 'original-revision', changeSummary
+  }, storage);
 
-  assert.deepEqual(readSnapshotDraft(key, storage, NOW)?.changeSummary, changeSummary);
+  const saved = readSnapshotDraft(key, storage, NOW);
+  assert.equal(saved?.snapshotRevision, 'original-revision');
+  assert.deepEqual(saved?.changeSummary, changeSummary);
 });

@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -18,19 +18,10 @@ func newTestSQLConsole(t *testing.T) *SQLConsole {
 	t.Helper()
 
 	databasePath := filepath.Join(t.TempDir(), "console-test.db")
-	appDB, err := sql.Open("sqlite3", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { appDB.Close() })
+	appDB := newMigratedTestDB(t, databasePath)
 
 	if _, err := appDB.Exec(`
-		CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT UNIQUE NOT NULL, data TEXT NOT NULL, duration_seconds INTEGER DEFAULT 0);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 		INSERT INTO snapshots (month, data) VALUES ('2026-01', '{"a":1}'), ('2026-02', '{"a":2}');
-		INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, '001_x.sql', '2026-01-01');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +53,17 @@ func execSQLConsole(t *testing.T, console *SQLConsole, body string) *httptest.Re
 // data tool, so everything that changes the database itself must be refused.
 func TestSQLConsoleRejectsDatabaseManagement(t *testing.T) {
 	console := newTestSQLConsole(t)
+	readCounts := func() (tables, migrations int) {
+		t.Helper()
+		if err := console.appDB.QueryRow(`
+			SELECT (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'),
+			       (SELECT count(*) FROM schema_migrations)
+		`).Scan(&tables, &migrations); err != nil {
+			t.Fatal(err)
+		}
+		return tables, migrations
+	}
+	wantTables, wantMigrations := readCounts()
 
 	blocked := []struct {
 		name string
@@ -100,22 +102,9 @@ func TestSQLConsoleRejectsDatabaseManagement(t *testing.T) {
 	}
 
 	// The schema must have survived every attempt above.
-	var tableCount int
-	if err := console.appDB.QueryRow(
-		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-	).Scan(&tableCount); err != nil {
-		t.Fatal(err)
-	}
-	if tableCount != 3 {
-		t.Fatalf("table count = %d, want the original 3 tables", tableCount)
-	}
-
-	var migrationCount int
-	if err := console.appDB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
-		t.Fatal(err)
-	}
-	if migrationCount != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", migrationCount)
+	if tables, migrations := readCounts(); tables != wantTables || migrations != wantMigrations {
+		t.Fatalf("database has %d tables and %d migrations, want %d tables and %d migrations",
+			tables, migrations, wantTables, wantMigrations)
 	}
 }
 
@@ -249,19 +238,25 @@ func TestSQLConsoleApplyCommits(t *testing.T) {
 func TestSQLConsoleRollsBackFailedBatch(t *testing.T) {
 	console := newTestSQLConsole(t)
 
-	script := `DELETE FROM snapshots WHERE month = '2026-01'; DROP TABLE settings`
+	script := `UPDATE snapshots SET duration_seconds = 120 WHERE month = '2026-01';
+		UPDATE snapshots SET month = '2026-02' WHERE month = '2026-01'`
 	payload, _ := json.Marshal(map[string]any{"sql": script, "mode": "apply"})
 	response := execSQLConsole(t, console, string(payload))
-	if response.Code == http.StatusOK {
-		t.Fatalf("batch containing DDL succeeded, want rejection; body: %s", response.Body.String())
+	var failure struct {
+		StatementIndex int    `json:"statementIndex"`
+		Error          string `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil ||
+		response.Code != http.StatusBadRequest || failure.StatementIndex != 2 || !strings.Contains(failure.Error, "UNIQUE") {
+		t.Fatalf("second statement did not fail on the unique constraint: %d %s (%v)", response.Code, response.Body, err)
 	}
 
-	var remaining int
-	if err := console.appDB.QueryRow("SELECT count(*) FROM snapshots").Scan(&remaining); err != nil {
+	var duration int
+	if err := console.appDB.QueryRow("SELECT duration_seconds FROM snapshots WHERE month = '2026-01'").Scan(&duration); err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 2 {
-		t.Fatalf("rows after rejected batch = %d, want 2 (the whole batch must be refused)", remaining)
+	if duration != 0 {
+		t.Fatalf("first statement was not rolled back: duration = %d, want 0", duration)
 	}
 }
 
@@ -398,10 +393,6 @@ func TestSQLConsoleSchemaListsTables(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.Tables) != 3 {
-		t.Fatalf("schema returned %d tables, want 3", len(decoded.Tables))
-	}
-
 	byName := make(map[string]sqlConsoleTable, len(decoded.Tables))
 	for _, table := range decoded.Tables {
 		byName[table.Name] = table
@@ -420,7 +411,12 @@ func TestSQLConsoleSchemaListsTables(t *testing.T) {
 	if snapshots.ReadOnly {
 		t.Fatal("snapshots must be writable")
 	}
-	if !byName["schema_migrations"].ReadOnly {
+	for _, name := range []string{"settings", "flow_entries"} {
+		if table, ok := byName[name]; !ok || table.ReadOnly {
+			t.Errorf("%s must be listed as writable", name)
+		}
+	}
+	if migrations, ok := byName["schema_migrations"]; !ok || !migrations.ReadOnly {
 		t.Fatal("schema_migrations must be reported as read-only")
 	}
 }

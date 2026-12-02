@@ -12,6 +12,9 @@ type SnapshotEditorHeaderProps = {
   isDirty: boolean;
   cashFlowEnabled: boolean;
   cashFlowLoading: boolean;
+  saving: boolean;
+  saveLabel?: string;
+  saveDisabled?: boolean;
   onOpenMonthlyComment: () => void;
   onOpenCashFlow: () => void;
   onSave: () => void;
@@ -48,6 +51,9 @@ export function SnapshotEditorHeader({
   isDirty,
   cashFlowEnabled,
   cashFlowLoading,
+  saving,
+  saveLabel = 'Save',
+  saveDisabled = false,
   onOpenMonthlyComment,
   onOpenCashFlow,
   onSave
@@ -100,8 +106,8 @@ export function SnapshotEditorHeader({
         >
           <MessageSquare size={18} />
         </button>
-        <button className="btn btn-primary snapshot-editor-save" onClick={onSave}>
-          <Save size={18} className="mr-2" /> Save
+        <button className="btn btn-primary snapshot-editor-save" onClick={onSave} disabled={saving || saveDisabled}>
+          <Save size={18} className="mr-2" /> {saving ? 'Saving…' : saveLabel}
         </button>
       </div>
     </StickyPageHeader>

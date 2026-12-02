@@ -62,6 +62,8 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
   const { settings, loading: settingsLoading } = useSettings();
   const [currentMonth, setCurrentMonth] = useState(() => (isNew || isCopy ? getCurrentMonth() : ''));
   const [originalMonth, setOriginalMonth] = useState('');
+  const [snapshotRevision, setSnapshotRevision] = useState<string | null>(null);
+  const [missingOnLoad, setMissingOnLoad] = useState(false);
   const [data, setData] = useState<SnapshotDraftData>(initialSnapshotData);
   const [durationSeconds, setDurationSeconds] = useState(0);
   const [latestSnapshot, setLatestSnapshot] = useState<SnapshotDraftData | null>(null);
@@ -75,6 +77,8 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
       setSnapshotLoading(true);
       setLatestSnapshot(null);
       setDurationSeconds(0);
+      setSnapshotRevision(null);
+      setMissingOnLoad(false);
 
       try {
         if (isNew || isCopy) {
@@ -99,9 +103,20 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
         } else {
           setCurrentMonth(month || '');
           setOriginalMonth(month || '');
-          const snapshot: Snapshot = await fetch(`${API_URL}/snapshots/${month}`).then(res => res.json());
-          if (!cancelled && snapshot.data) setData(parseSnapshotData(snapshot, settings));
-          if (!cancelled && snapshot.duration_seconds) setDurationSeconds(snapshot.duration_seconds);
+          const response = await fetch(`${API_URL}/snapshots/${month}`);
+          if (cancelled) return;
+          if (response.status === 404) {
+            setMissingOnLoad(true);
+            setData(initialSnapshotData);
+            return;
+          }
+          if (!response.ok) throw new Error('Could not load the saved snapshot.');
+          const snapshot = await response.json() as Snapshot;
+          if (!cancelled) {
+            setData(parseSnapshotData(snapshot, settings));
+            setDurationSeconds(snapshot.duration_seconds ?? 0);
+            setSnapshotRevision(snapshot.revision ?? null);
+          }
         }
       } catch (error) {
         console.error(error);
@@ -114,5 +129,9 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
     return () => { cancelled = true; };
   }, [month, sourceMonth, isNew, isCopy, settings, settingsLoading]);
 
-  return { currentMonth, data, durationSeconds, latestSnapshot, loading: settingsLoading || snapshotLoading, originalMonth, settings, settingsLoaded: !settingsLoading, setCurrentMonth, setData, setDurationSeconds };
+  return {
+    currentMonth, data, durationSeconds, latestSnapshot, loading: settingsLoading || snapshotLoading, originalMonth,
+    settings, settingsLoaded: !settingsLoading, snapshotRevision, missingOnLoad,
+    setSnapshotRevision, setCurrentMonth, setData, setDurationSeconds
+  };
 }

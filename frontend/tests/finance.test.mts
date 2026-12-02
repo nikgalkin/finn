@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateTaggedCapitalReturns, summarizeTaggedCapitalReturns } from '../src/lib/finance.ts';
 import { flowsBetweenSnapshots } from '../src/lib/cashFlow.ts';
+import { buildSnapshotBreakdown } from '../src/lib/snapshotBreakdown.ts';
 import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
 
 const snapshot = (month: string, balances: Array<{ amount: number; currency?: string; tags?: string[] }>): ParsedSnapshot => ({
@@ -15,6 +16,27 @@ const snapshot = (month: string, balances: Array<{ amount: number; currency?: st
       balances: balances.map(balance => ({ currency: balance.currency || 'RUB', amount: balance.amount, tags: balance.tags }))
     }]
   }
+});
+
+test('keeps exact feed totals and rounds each chart balance before rounding its tag shares', () => {
+  const data = snapshot('2026-01', [
+    { amount: 1.25, currency: 'USD', tags: ['stocks', 'savings'] },
+    { amount: 1.25, currency: 'USD', tags: ['stocks', 'savings'] },
+    { amount: -1.5 }
+  ]);
+  data.data.rates.USD = 2;
+
+  const exact = buildSnapshotBreakdown(data, 'RUB');
+  const chart = buildSnapshotBreakdown(data, 'RUB', 'chart');
+
+  assert.deepEqual(exact.currencies, { USD: 5, RUB: -1.5 });
+  assert.deepEqual(exact.tags, { stocks: 2.5, savings: 2.5, untagged: -1.5 });
+  assert.deepEqual(chart.currencies, { USD: 6, RUB: -1 });
+  assert.deepEqual(chart.tags, { stocks: 4, savings: 4, untagged: -1 });
+  assert.deepEqual(chart.currencyKeys, ['USD']);
+  assert.deepEqual(chart.tagKeys, ['stocks', 'savings', 'untagged']);
+  assert.deepEqual(exact.organizations, { Broker: 3.5 });
+  assert.deepEqual(chart.organizations, exact.organizations);
 });
 
 const externalFlow = (amount: number, overrides: Partial<FlowEntry> = {}): FlowEntry => ({

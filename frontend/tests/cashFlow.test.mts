@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, flowsBetweenSnapshots, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRoutes } from '../src/lib/cashFlow.ts';
+import { copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, flowsBetweenSnapshots, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
+import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 import { applySnapshotBalanceAmounts, findFlowSnapshotRows, newFlowSnapshotChanges, previewFlowSnapshotAmounts } from '../src/lib/flowSnapshot.ts';
 
 const income: FlowEntry = {
@@ -22,6 +23,35 @@ const income: FlowEntry = {
   toCurrency: '',
   toAmount: 0
 };
+
+test('refreshing after a conflict reflects moves in both months, while saving only replaces the edited month', () => {
+  const older = { ...income, id: 2, month: '2026-07' };
+  const latest = [{ ...older, month: income.month }, { ...income, month: older.month }];
+  const refreshed = updateFlowJournal([income, older], { entries: latest });
+  assert.deepEqual(refreshed.map(entry => [entry.id, entry.month]), [[2, '2026-08'], [1, '2026-07']]);
+  assert.deepEqual(updateFlowJournal(refreshed, { entries: [], month: income.month }), [latest[1]]);
+});
+
+test('CSV preview distinguishes accounts and tags on both sides of a movement', () => {
+  const preview = parseFlowCsv([
+    'month;entry_type;direction;counterparty;account;tag;amount;currency;to_account;to_tag;to_amount;to_currency',
+    '2026-08;external;in;Employer;Bank;savings;100;USD',
+    '2026-08;external;in;Employer;Broker;savings;100;USD',
+    '2026-08;external;in;Employer;Broker;stocks;100;USD',
+    '2026-08;external;in;Employer; Broker ;stocks;100;usd',
+    '2026-08;transfer;;;Bank;savings;100;USD;Broker;cash;100;USD',
+    '2026-08;transfer;;;Bank;checking;100;USD;Broker;cash;100;USD',
+    '2026-08;transfer;;;Bank;checking;100;USD;Broker;stocks;100;USD',
+    '2026-08;transfer;;;Bank;checking;100;USD;Broker;stocks;100;USD'
+  ].join('\n'), 'movements.csv', ['USD']);
+  assert.deepEqual(preview.errors, []);
+  assert.equal(preview.entries.length, 8);
+  assert.deepEqual(findFlowCsvDuplicates(preview.entries, [{ ...preview.entries[0], id: 42 }]), [
+    { entryIndex: 0, reason: 'existing' },
+    { entryIndex: 3, reason: 'file' },
+    { entryIndex: 7, reason: 'file' }
+  ]);
+});
 
 test('offers currencies for the selected account and matching tag, deduplicating balance rows', () => {
   const accounts = flowAccountBalances([
