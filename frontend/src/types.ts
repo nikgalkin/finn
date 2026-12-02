@@ -43,6 +43,7 @@ export type ConfiguredOrganization = {
   name: string;
   country?: string;
   archivedAt?: string;
+  color?: string;
 };
 
 export type AppSettings = {
@@ -135,6 +136,16 @@ export type LocalAIContextPreview = {
 };
 
 export const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:8080/api';
+
+export const getOrgColor = (orgName: string) => {
+  if (!orgName) return 'hsl(0, 0%, 50%)';
+  let hash = 0;
+  for (let i = 0; i < orgName.length; i++) {
+    hash = orgName.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const hue = Math.abs(hash) % 360;
+  return `hsl(${hue}, 65%, 75%)`;
+};
 
 export const getCurrencyColor = (currency: string) => {
   if (!currency) return 'hsl(0, 0%, 50%)';

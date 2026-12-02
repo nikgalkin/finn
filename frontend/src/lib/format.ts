@@ -78,10 +78,12 @@ export const formatFullNumber = (value: number, maximumFractionDigits: number) =
 
 export const formatFlowNumber = (value: number) => formatTrimmedNumber(value, FLOW_FRACTION_DIGITS_CAP);
 
+export const formatFullFlowNumber = (value: number) => formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP);
+
 export const formatFlowAmount = (value: number, currency: string) => `${formatFlowNumber(value)} ${currency}`;
 
 export const formatFullFlowAmount = (value: number, currency: string) => (
-  `${formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP)} ${currency}`
+  `${formatFullFlowNumber(value)} ${currency}`
 );
 
 const EXCHANGE_RATE_FRACTION_DIGITS = 1;

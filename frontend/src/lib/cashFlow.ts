@@ -1,5 +1,6 @@
 import type { Balance, FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
 import { convertHistoricalAmount } from './finance.ts';
+import { formatFullFlowAmount } from './format.ts';
 import { snapshotFlowPeriod } from './snapshotMonth.ts';
 
 export const flowsBetweenSnapshots = (
@@ -29,6 +30,16 @@ export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmo
   taxRate: number | string;
   toAmount: number | string;
 };
+
+export function hasSameCurrencyTransferMismatch({
+  entryType, currency, toCurrency, amount, toAmount
+}: Pick<FlowPeriodDraft, 'entryType' | 'currency' | 'toCurrency' | 'amount' | 'toAmount'>) {
+  if (entryType !== 'transfer' || !currency || currency !== toCurrency) return false;
+  const sent = Number(amount);
+  const received = Number(toAmount);
+  return Number.isFinite(sent) && sent > 0 && Number.isFinite(received) && received > 0
+    && formatFullFlowAmount(sent, currency) !== formatFullFlowAmount(received, currency);
+}
 
 export const withFlowEntryDefaults = (entry: FlowEntry): FlowEntry => ({
   ...entry,
@@ -154,7 +165,7 @@ export type TransferRoute = {
   value: number;
   sentByCurrency: Map<string, number>;
   received: number;
-  count: number;
+  entries: FlowEntry[];
   missingRateCount: number;
 };
 
@@ -175,7 +186,7 @@ export function summarizeTransferRoutes(
     if (!route) {
       route = {
         fromAccount: account, to: { account: toAccount, currency: toCurrency },
-        value: 0, sentByCurrency: new Map(), received: 0, count: 0, missingRateCount: 0
+        value: 0, sentByCurrency: new Map(), received: 0, entries: [], missingRateCount: 0
       };
       routes.set(key, route);
     }
@@ -185,9 +196,22 @@ export function summarizeTransferRoutes(
     else route.missingRateCount += 1;
     route.sentByCurrency.set(currency, (route.sentByCurrency.get(currency) ?? 0) + entry.amount);
     route.received += entry.toAmount;
-    route.count += 1;
+    route.entries.push(entry);
   }
   return [...routes.values()].sort((left, right) => right.value - left.value);
+}
+
+export function summarizeTransferRouteAmounts(routes: readonly TransferRoute[]) {
+  const sent = new Map<string, number>();
+  const received = new Map<string, number>();
+  for (const route of routes) {
+    for (const [currency, amount] of route.sentByCurrency) {
+      sent.set(currency, (sent.get(currency) ?? 0) + amount);
+    }
+    const { currency } = route.to;
+    received.set(currency, (received.get(currency) ?? 0) + route.received);
+  }
+  return { sent, received };
 }
 
 export const calculateFlowTax = (

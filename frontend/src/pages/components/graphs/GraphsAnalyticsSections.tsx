@@ -21,8 +21,9 @@ import {
 import type { TaggedCapitalReturnSummary as TagReturnStat } from '../../../lib/finance';
 import type { IncomeMultipleIssue, IncomeMultiplePoint } from '../../../lib/netWorthIncome';
 import type { TransferRoute } from '../../../lib/cashFlow';
-import type { ParsedSnapshot } from '../../../types';
-import { getCurrencyColor, getTagColor } from '../../../types';
+import { createOrganizationColorLookup } from '../../../lib/organizationSettings';
+import type { ConfiguredOrganization, FlowEntry, ParsedSnapshot } from '../../../types';
+import { getCurrencyColor, getOrgColor, getTagColor } from '../../../types';
 import { HelpTooltip } from '../HelpTooltip';
 import { ModalPortal } from '../ModalPortal';
 import { ScrollForMore } from '../ScrollForMore';
@@ -78,12 +79,15 @@ type GraphsAnalyticsSectionsProps = {
   capitalReturnSummary?: CapitalReturnSummary;
   activeCurrencies: string[];
   allOrganizations: string[];
+  configuredOrganizations: ConfiguredOrganization[];
   allUsedCurrencies: string[];
   allUsedTags: string[];
   chartColors: string[];
   cashFlowMonthlyData: ChartDatum[];
   cashFlowEventsData: ChartDatum[];
   transferRoutes: TransferRoute[];
+  isEditingTransfer: boolean;
+  onEditTransfer: (entry: FlowEntry) => void;
   currencyDistributionData: ChartDatum[];
   currencyRatesData: ChartDatum[];
   decompositionData: ChartDatum[];
@@ -542,12 +546,15 @@ export function GraphsAnalyticsSections({
   capitalReturnSummary,
   activeCurrencies,
   allOrganizations,
+  configuredOrganizations,
   allUsedCurrencies,
   allUsedTags,
   chartColors,
   cashFlowMonthlyData,
   cashFlowEventsData,
   transferRoutes,
+  isEditingTransfer,
+  onEditTransfer,
   currencyDistributionData,
   currencyRatesData,
   decompositionData,
@@ -627,6 +634,14 @@ export function GraphsAnalyticsSections({
   const organizationAllocationData = useMemo(() => {
     return allocationMode === 'percent' ? normalizeStackData(orgTrendData, allOrganizations) : orgTrendData;
   }, [allocationMode, orgTrendData, allOrganizations]);
+
+  const organizationColors = useMemo(() => new Map(
+    allOrganizations.map((account, index) => [account, chartColors[index % chartColors.length]])
+  ), [allOrganizations, chartColors]);
+  const configuredOrganizationColor = useMemo(() => createOrganizationColorLookup(configuredOrganizations), [configuredOrganizations]);
+  const getOrganizationColor = useCallback((account: string) => (
+    configuredOrganizationColor(account) ?? organizationColors.get(account) ?? getOrgColor(account)
+  ), [configuredOrganizationColor, organizationColors]);
 
   const organizationCurrencies = useMemo(() => Array.from(new Set(
     organizationCurrencyBreakdown.flatMap(item => item.holdings.map(holding => holding.currency))
@@ -1227,8 +1242,8 @@ export function GraphsAnalyticsSections({
                 />
                 <Tooltip content={<OrgCustomTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
                 <Legend onClick={(event) => handleLegendClickSmart('organizations', event, allOrganizations)} wrapperStyle={LEGEND_STYLE} />
-                {allOrganizations.map((orgName, index) => {
-                  const color = chartColors[index % chartColors.length];
+                {allOrganizations.map(orgName => {
+                  const color = getOrganizationColor(orgName);
                   return <Area key={orgName} type="monotone" dataKey={orgName} stackId="1" stroke={color} fill={color} fillOpacity={0.4} hide={hiddenSeries.organizations[orgName]} />;
                 })}
               </AreaChart>
@@ -1255,39 +1270,6 @@ export function GraphsAnalyticsSections({
           </ChartCard>
         </div>
       </section>
-
-      <CollapsibleSection
-        icon={<LineChartIcon size={16} style={{ color: 'var(--accent)' }} />}
-        title="Exchange Rates"
-        help={`Shows historical rates stored in each snapshot. Values are rendered against ${baseCurrency}; very low nominal rates may be inverted so the line remains readable.`}
-        contentStyle={{ height: '350px', padding: '20px' }}
-      >
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={currencyRatesData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
-              <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="left" stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="right" orientation="right" stroke="#64748b" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
-              <Tooltip
-                content={<SimpleGraphTooltip formatter={(value, name, item) => {
-                  const isInverted = item.payload[`${name}_isInverted`];
-                  const num = formatExchangeRate(Number(value));
-                  return [isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`, name];
-                }} />}
-              />
-              <Legend onClick={(event) => handleLegendClickSmart('currencies', event, activeCurrencies)} wrapperStyle={LEGEND_STYLE} />
-              {activeCurrencies.map(currency => {
-                const samplePoint = currencyRatesData[0];
-                const isHighNominal = samplePoint && samplePoint[`${currency}_isInverted`] === true;
-                const yAxisId = isHighNominal ? 'right' : 'left';
-
-                return (
-                  <Line key={currency} yAxisId={yAxisId} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
-                );
-              })}
-            </LineChart>
-          </ResponsiveContainer>
-      </CollapsibleSection>
 
       {cashFlowEnabled && (
         <CollapsibleSection
@@ -1366,11 +1348,17 @@ export function GraphsAnalyticsSections({
             <ChartCard
               panel={false}
               icon={<ArrowLeftRight size={16} style={{ color: '#3b82f6' }} />}
-              help={`Each ribbon groups transfers from one account to a receiving account and currency. Its width reflects the amount sent in ${baseCurrency}, using the snapshot rate for each transfer month.`}
+              help={`Each ribbon groups transfers from one account to a receiving account and currency. Its width reflects the amount sent in ${baseCurrency}, using the snapshot rate for each transfer month. Select a ribbon or account label to see its transfers.`}
               title={<>Internal Transfers ({baseCurrency})</>}
               style={{ height: 'auto', gridColumn: '1 / -1' }}
             >
-              <TransferSankey routes={transferRoutes} baseCurrency={baseCurrency} />
+              <TransferSankey
+                routes={transferRoutes}
+                baseCurrency={baseCurrency}
+                getOrganizationColor={getOrganizationColor}
+                isEditingTransfer={isEditingTransfer}
+                onEditTransfer={onEditTransfer}
+              />
             </ChartCard>
 
             <IncomeMultipleCard
@@ -1382,6 +1370,39 @@ export function GraphsAnalyticsSections({
             />
         </CollapsibleSection>
       )}
+
+      <CollapsibleSection
+        icon={<LineChartIcon size={16} style={{ color: 'var(--accent)' }} />}
+        title="Exchange Rates"
+        help={`Shows historical rates stored in each snapshot. Values are rendered against ${baseCurrency}; very low nominal rates may be inverted so the line remains readable.`}
+        contentStyle={{ height: '350px', padding: '20px' }}
+      >
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={currencyRatesData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
+              <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
+              <YAxis yAxisId="left" stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <YAxis yAxisId="right" orientation="right" stroke="#64748b" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <Tooltip
+                content={<SimpleGraphTooltip formatter={(value, name, item) => {
+                  const isInverted = item.payload[`${name}_isInverted`];
+                  const num = formatExchangeRate(Number(value));
+                  return [isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`, name];
+                }} />}
+              />
+              <Legend onClick={(event) => handleLegendClickSmart('currencies', event, activeCurrencies)} wrapperStyle={LEGEND_STYLE} />
+              {activeCurrencies.map(currency => {
+                const samplePoint = currencyRatesData[0];
+                const isHighNominal = samplePoint && samplePoint[`${currency}_isInverted`] === true;
+                const yAxisId = isHighNominal ? 'right' : 'left';
+
+                return (
+                  <Line key={currency} yAxisId={yAxisId} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
+                );
+              })}
+            </LineChart>
+          </ResponsiveContainer>
+      </CollapsibleSection>
 
       <CollapsibleSection
         icon={<Clock size={16} style={{ color: '#eab308' }} />}

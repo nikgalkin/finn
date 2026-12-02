@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { API_URL } from '../types';
-import type { AppSettings, ConfiguredOrganization } from '../types';
+import type { AppSettings } from '../types';
 import { readCachedSettings, writeCachedSettings } from '../lib/settingsCache';
+import { normalizeOrganizations } from '../lib/organizationSettings';
 
 export const SETTINGS_UPDATED_EVENT = 'finn-settings-updated';
 
@@ -27,21 +28,6 @@ const defaultSettings: AppSettings = {
 };
 
 type StoredSettings = Omit<Partial<AppSettings>, 'organizations'> & { organizations?: unknown };
-
-const normalizeOrganizations = (organizations: unknown): ConfiguredOrganization[] => {
-  if (!Array.isArray(organizations)) return [];
-  return organizations.flatMap(item => {
-    if (typeof item === 'string') return [{ name: item }];
-    if (!item || typeof item !== 'object') return [];
-    const value = item as { name?: unknown; country?: unknown; archivedAt?: unknown };
-    if (typeof value.name !== 'string') return [];
-    return [{
-      name: value.name,
-      country: typeof value.country === 'string' ? value.country.trim().toUpperCase() : undefined,
-      archivedAt: typeof value.archivedAt === 'string' && value.archivedAt ? value.archivedAt : undefined
-    }];
-  });
-};
 
 const normalizeSettings = (settings: StoredSettings): AppSettings => ({
   ...defaultSettings,

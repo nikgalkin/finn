@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
 import { API_URL, getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
+import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
 import { newFlowSnapshotChanges, type FlowSnapshotChange, type FlowSnapshotReviewState } from '../../lib/flowSnapshot';
@@ -31,6 +31,7 @@ type FlowPeriodModalProps = {
   copyPreviousEntries?: FlowPeriodSeed[];
   snapshotDraft?: FlowSnapshotDraft;
   onEntriesChange: (update: FlowJournalUpdate) => void;
+  onSnapshotBalancesSaved?: () => void;
   onMonthChange?: (month: string, seedEntries?: FlowPeriodSeed[]) => void;
   onClose: () => void;
 };
@@ -142,6 +143,7 @@ export function FlowPeriodModal({
   copyPreviousEntries,
   snapshotDraft,
   onEntriesChange,
+  onSnapshotBalancesSaved,
   onMonthChange,
   onClose
 }: FlowPeriodModalProps) {
@@ -274,7 +276,9 @@ export function FlowPeriodModal({
   useEffect(() => {
     if (!focusEntryID) return;
     const timer = window.setTimeout(() => {
-      document.getElementById(`flow-period-entry-${focusEntryID}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const row = document.getElementById(`flow-period-entry-${focusEntryID}`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }, 50);
     return () => window.clearTimeout(timer);
   }, [focusEntryID]);
@@ -283,7 +287,7 @@ export function FlowPeriodModal({
   useCloseOnEscape(requestClose, {
     enabled: !commentEditor && !snapshotChanges,
     capture: false,
-    preventDefault: false,
+    preventDefault: focusEntryID !== undefined,
     stopPropagation: false,
     stopImmediatePropagation: false
   });
@@ -413,6 +417,7 @@ export function FlowPeriodModal({
   const renderEditor = () => {
     const rows = drafts.map(draft => ({
       draft,
+      focused: focusEntryID !== undefined && draft.id === focusEntryID,
       source: balanceOptionsFor(draft.account, draft.tag, draft.currency),
       destination: draft.entryType === 'transfer'
         ? balanceOptionsFor(draft.toAccount, draft.toTag, draft.toCurrency)
@@ -436,7 +441,7 @@ export function FlowPeriodModal({
                 commitMonthInput(event.currentTarget);
               }}
               disabled={saving || !onMonthChange}
-              title={onMonthChange ? undefined : 'This month is linked to the snapshot period.'}
+              title={onMonthChange || focusEntryID ? undefined : 'This month is linked to the snapshot period.'}
             />
           </div>
           <div className="cash-flow-period-header-info">
@@ -473,11 +478,12 @@ export function FlowPeriodModal({
         <div className="cash-flow-period-list" ref={listRef} inert={saving}>
           {drafts.length === 0 ? (
             <div className="cash-flow-period-empty">This month will be empty after saving.</div>
-          ) : rows.map(({ draft, source, destination }, index) => (
+          ) : rows.map(({ draft, focused, source, destination }, index) => (
             <div
               key={draft.clientID}
               id={draft.id ? `flow-period-entry-${draft.id}` : `flow-period-draft-${draft.clientID}`}
-              className={`cash-flow-period-row${draft.entryType === 'transfer' ? ' is-transfer' : ''}${draft.id === focusEntryID ? ' is-focused' : ''}`}
+              className={`cash-flow-period-row${draft.entryType === 'transfer' ? ' is-transfer' : ''}${focused ? ' is-focused' : ''}`}
+              tabIndex={focused ? -1 : undefined}
             >
               <div className="cash-flow-period-row-number">{index + 1}</div>
               <div className="cash-flow-field cash-flow-period-direction">
@@ -520,6 +526,11 @@ export function FlowPeriodModal({
                   <div className="cash-flow-field cash-flow-period-received">
                     <span className="cash-flow-period-received-label">
                       Received
+                      {hasSameCurrencyTransferMismatch(draft) && (
+                        <span className="cash-flow-transfer-warning" role="status" title="Check sent and received amounts in the same currency.">
+                          <AlertTriangle size={12} aria-hidden="true" /> Amounts differ
+                        </span>
+                      )}
                       {!draft.id && (
                         <button
                           type="button"
@@ -714,6 +725,7 @@ export function FlowPeriodModal({
             initialTargetMonth={snapshotReview?.targetMonth}
             draft={snapshotDraft}
             onBack={backFromSnapshot}
+            onSnapshotBalancesSaved={onSnapshotBalancesSaved}
             onClose={onClose}
           />
         ) : recovery || loadingLatest ? renderRecovery() : renderEditor()}

@@ -23,7 +23,7 @@ const countryOptions: AppSelectOption[] = [
 
 export function CountrySelect({ id, value = '', onChange }: CountrySelectProps) {
   return (
-    <div className="settings-country-select" style={{ width: '220px', flex: '0 0 220px' }}>
+    <div className="settings-country-select">
       <AppSelect
         id={id}
         name={id}
@@ -34,7 +34,7 @@ export function CountrySelect({ id, value = '', onChange }: CountrySelectProps) 
         placeholder="Select country"
         searchable
         searchPlaceholder="Find country or code…"
-        width="220px"
+        width="100%"
         dropdownWidth={300}
         dropdownClassName="country-select-dropdown"
         height="36px"

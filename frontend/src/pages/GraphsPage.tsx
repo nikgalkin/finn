@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Eye } from 'lucide-react';
-import type { ParsedSnapshot } from '../types';
+import type { FlowEntry, ParsedSnapshot } from '../types';
 import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
 import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
-import { flowsBetweenSnapshots, summarizeTransferRoutes } from '../lib/cashFlow';
+import { flowsBetweenSnapshots, sortFlowEntries, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
 import { snapshotFlowPeriod } from '../lib/snapshotMonth';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { GraphsAnalyticsSections, type HiddenLegendSeries, type LegendGroup } from './components/graphs/GraphsAnalyticsSections';
+import { FlowPeriodModal } from './components/FlowPeriodModal';
 import { PageLoader } from './components/PageLoader';
 import { SnapshotDiffModal } from './components/SnapshotDiffModal';
 import { StickyPageHeader } from './components/StickyPageHeader';
@@ -48,13 +49,15 @@ const buildBreakdownSeries = (
 export default function GraphsPage() {
   const { settings } = useSettings();
   const baseCurrency = settings.baseCurrency || 'RUB';
-  const { snapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency });
+  const [snapshotReloadKey, setSnapshotReloadKey] = useState(0);
+  const { snapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency, reloadKey: snapshotReloadKey });
   const cashFlowEnabled = Boolean(settings.cashFlow?.enabled);
   const tagReturnSnapshotTiming = settings.tagReturnSnapshotTiming || 'start';
-  const { entries: flowEntries, error: flowError, loading: flowLoading } = useFlowEntries(cashFlowEnabled);
+  const { entries: flowEntries, setEntries: setFlowEntries, error: flowError, loading: flowLoading } = useFlowEntries(cashFlowEnabled);
+  const [editingTransfer, setEditingTransfer] = useState<Pick<FlowEntry, 'id' | 'month'> | null>(null);
   const diffHistory = useSnapshotDiffHistory('graphs-diff', snapshots);
   const diffModalData = diffHistory.data;
-  useEscapeToDashboard({ blocked: Boolean(diffModalData) });
+  useEscapeToDashboard({ blocked: Boolean(diffModalData || editingTransfer) });
 
   const [hiddenSeries, setHiddenSeries] = useState<HiddenLegendSeries>({
     currencies: {},
@@ -526,6 +529,7 @@ export default function GraphsPage() {
         } : undefined}
         activeCurrencies={activeCurrencies}
         allOrganizations={allOrganizations}
+        configuredOrganizations={settings.organizations}
         allUsedCurrencies={allUsedCurrencies}
         allUsedTags={allUsedTags}
         chartColors={CHART_COLORS}
@@ -534,6 +538,8 @@ export default function GraphsPage() {
         cashFlowMonthlyData={cashFlowMonthlyData}
         cashFlowEventsData={cashFlowEventsData}
         transferRoutes={transferRoutes}
+        isEditingTransfer={Boolean(editingTransfer)}
+        onEditTransfer={setEditingTransfer}
         decompositionData={decompositionData}
         hiddenSeries={hiddenSeries}
         netWorthData={netWorthData}
@@ -558,6 +564,20 @@ export default function GraphsPage() {
         handleLegendClickSmart={handleLegendClickSmart}
         onOpenSnapshotDiff={handleOpenSnapshotDiff}
       />}
+
+      {editingTransfer && (
+        <FlowPeriodModal
+          key={editingTransfer.id}
+          month={editingTransfer.month}
+          focusEntryID={editingTransfer.id}
+          journal={flowEntries}
+          balanceOrganizations={snapshots.findLast(snapshot => snapshot.month <= editingTransfer.month)?.data.organizations}
+          settings={settings}
+          onEntriesChange={update => setFlowEntries(previous => sortFlowEntries(updateFlowJournal(previous, update)))}
+          onSnapshotBalancesSaved={() => setSnapshotReloadKey(previous => previous + 1)}
+          onClose={() => setEditingTransfer(null)}
+        />
+      )}
 
       {diffModalData && (
         <SnapshotDiffModal

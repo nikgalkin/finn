@@ -5,12 +5,12 @@ import { useAsyncResource } from './useAsyncResource';
 const NO_ENTRIES: FlowEntry[] = [];
 
 export function useFlowEntries(enabled: boolean) {
-  const { data, loading, loaded, error } = useAsyncResource(
+  const { data, setData, loading, loaded, error } = useAsyncResource(
     NO_ENTRIES,
     () => fetchFlowEntries({ showServerError: false }),
     'flows',
     { enabled, fallbackError: 'Could not load Cash Flow.' }
   );
 
-  return { entries: data, error, loading, loaded };
+  return { entries: data, setEntries: setData, error, loading, loaded };
 }

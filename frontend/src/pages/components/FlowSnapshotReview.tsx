@@ -20,6 +20,7 @@ type FlowSnapshotReviewProps = {
   flowMonth: string;
   initialTargetMonth?: string;
   onBack: (pending: FlowSnapshotChange[], targetMonth: string) => void;
+  onSnapshotBalancesSaved?: () => void;
   onClose: () => void;
   draft?: FlowSnapshotDraft;
 };
@@ -42,7 +43,7 @@ function ReviewAmount({ value, currency, signed = false }: { value: number; curr
 
 const isSnapshotMonth = (value: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 
-export function FlowSnapshotReview({ changes, flowMonth, initialTargetMonth, draft, onBack, onClose }: FlowSnapshotReviewProps) {
+export function FlowSnapshotReview({ changes, flowMonth, initialTargetMonth, draft, onBack, onSnapshotBalancesSaved, onClose }: FlowSnapshotReviewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [targetMonth, setTargetMonth] = useState(initialTargetMonth ?? flowMonth);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -130,6 +131,7 @@ export function FlowSnapshotReview({ changes, flowMonth, initialTargetMonth, dra
         }
         return;
       }
+      onSnapshotBalancesSaved?.();
       onClose();
     } catch {
       setSaveError({ message: 'Could not confirm the update. Retry to check and finish the same changes.', action: 'retry' });

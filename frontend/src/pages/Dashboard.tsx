@@ -17,6 +17,7 @@ import { GraphTooltip, SimpleGraphTooltip } from './components/graphs/GraphToolt
 import { ScrollForMore } from './components/ScrollForMore';
 import { SnapshotDraftsNotice } from './components/SnapshotDraftsNotice';
 import { allocationColor } from '../lib/chartColors';
+import { createOrganizationColorLookup } from '../lib/organizationSettings';
 import { isTextInputTarget } from '../lib/hotkeys';
 import { useHistoryEntryState } from '../lib/historyEntryState';
 import { formatCompact, formatNumber, formatPercent, formatSigned, getDeltaColor, getMoneyDeltaColor } from '../lib/format';
@@ -264,15 +265,16 @@ export default function Dashboard() {
     ? convertAmount(1, secondaryCurrency, baseCurrency, latestSnapshot.data.rates)
     : null;
 
+  const configuredOrganizationColor = useMemo(() => createOrganizationColorLookup(settings.organizations), [settings.organizations]);
   const pieData = useMemo(() => {
     if (!latestSnapshot) return [];
     return latestSnapshot.data.organizations.map(org => {
-      let orgTotalBase = calculateOrganizationTotal(org, latestSnapshot.data.rates, baseCurrency);
-      return { name: org.name || 'Unnamed', value: Math.round(orgTotalBase) };
+      const orgTotalBase = calculateOrganizationTotal(org, latestSnapshot.data.rates, baseCurrency);
+      return { name: org.name || 'Unnamed', value: Math.round(orgTotalBase), color: configuredOrganizationColor(org.name) };
     })
       .filter(item => item.value > 0)
       .sort((a, b) => b.value - a.value);
-  }, [latestSnapshot, baseCurrency]);
+  }, [latestSnapshot, baseCurrency, configuredOrganizationColor]);
 
   const currencyAllocation = useMemo(() => {
     if (!latestSnapshot) return [];
@@ -431,8 +433,8 @@ export default function Dashboard() {
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie data={pieData} cx="50%" cy="50%" innerRadius={32} outerRadius={47} paddingAngle={3} dataKey="value">
-                        {pieData.map((_entry, idx) => (
-                          <Cell key={`cell-${idx}`} fill={allocationColor(idx)} />
+                        {pieData.map((entry, idx) => (
+                          <Cell key={`cell-${idx}`} fill={entry.color ?? allocationColor(idx)} />
                         ))}
                       </Pie>
                       <Tooltip content={<SimpleGraphTooltip formatter={(value, _name, item) => [
@@ -462,7 +464,7 @@ export default function Dashboard() {
                       const percent = latestTotals.totalBase > 0 ? (entry.value / latestTotals.totalBase) * 100 : 0;
                       return (
                         <div key={entry.name} className="dashboard-pie-legend-row">
-                          <span className="dashboard-pie-legend-marker" style={{ backgroundColor: allocationColor(idx) }} />
+                          <span className="dashboard-pie-legend-marker" style={{ backgroundColor: entry.color ?? allocationColor(idx) }} />
                           <span className="dashboard-pie-legend-name" title={entry.name}>{entry.name}</span>
                           <span className="dashboard-pie-legend-value">{percent.toFixed(1)}%</span>
                         </div>
