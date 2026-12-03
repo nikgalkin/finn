@@ -39,6 +39,23 @@ test('keeps exact feed totals and rounds each chart balance before rounding its 
   assert.deepEqual(chart.organizations, exact.organizations);
 });
 
+test('groups snapshot organizations by country using the snapshot rates and signed balances', () => {
+  const data = snapshot('2026-01', [{ amount: 1.25, currency: 'USD' }, { amount: 5 }]);
+  data.data.rates.USD = 90;
+  data.data.organizations[0].country = ' geo ';
+  data.data.organizations.push(
+    { id: 'bank', name: 'Bank', country: 'GEO', balances: [{ amount: 10, currency: 'RUB' }] },
+    { id: 'card', name: 'Card', country: 'DEU', balances: [{ amount: -1, currency: 'USD' }] },
+    { id: 'cash', name: 'Cash', balances: [{ amount: 4, currency: 'RUB' }] }
+  );
+
+  assert.deepEqual(buildSnapshotBreakdown(data, 'RUB', 'chart').countries, {
+    Georgia: 127.5,
+    Germany: -90,
+    Unspecified: 4
+  });
+});
+
 const externalFlow = (amount: number, overrides: Partial<FlowEntry> = {}): FlowEntry => ({
   id: 1,
   month: '2026-02',

@@ -95,6 +95,12 @@ a { color: var(--accent); text-decoration: none; }
 .graphs-chart-card:hover,
 .graphs-chart-card:focus-within { z-index: 1; }
 
+.graphs-chart-title { margin: 0 0 16px; }
+
+.graphs-chart-card-header { flex-wrap: wrap; }
+
+.graphs-chart-card-header .graphs-chart-title { margin: 0; }
+
 .income-multiple-summary,
 .income-multiple-current,
 .expected-monthly-spending {

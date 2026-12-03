@@ -74,7 +74,7 @@ type OrganizationCurrencyBreakdown = {
   holdings: Array<{ currency: string; amount: number; valueBase: number; percent: number }>;
 };
 
-export type LegendGroup = 'currencies' | 'organizations' | 'tags';
+export type LegendGroup = 'currencies' | 'organizations' | 'countries' | 'tags';
 export type HiddenLegendSeries = Record<LegendGroup, Record<string, boolean>>;
 
 type GraphsAnalyticsSectionsProps = {
@@ -84,6 +84,7 @@ type GraphsAnalyticsSectionsProps = {
   capitalReturnSummary?: CapitalReturnSummary;
   activeCurrencies: string[];
   allOrganizations: string[];
+  allCountries: string[];
   configuredOrganizations: ConfiguredOrganization[];
   allUsedCurrencies: string[];
   allUsedTags: string[];
@@ -102,6 +103,7 @@ type GraphsAnalyticsSectionsProps = {
   snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>;
   hasFlowEntries: boolean;
   orgTrendData: ChartDatum[];
+  countryTrendData: ChartDatum[];
   organizationCurrencyBreakdown: OrganizationCurrencyBreakdown[];
   organizationCurrencyMonth?: string;
   summaryStats: SummaryStat[];
@@ -156,7 +158,7 @@ const normalizeStackData = (data: ChartDatum[], keys: string[]) => {
   });
 };
 
-const OrgCustomTooltip = ({ active, payload, label, allocationMode, baseCurrency }: any) => {
+const AllocationTooltip = ({ active, payload, label, allocationMode, baseCurrency }: any) => {
   return (
     <SimpleGraphTooltip
       active={active}
@@ -541,7 +543,7 @@ const SummaryCard = ({
 const ChartTitle = ({ icon, children, help, onClick }: { icon: ReactNode; children: ReactNode; help: string; onClick?: () => void }) => {
   return (
     <h4
-      className="flex items-center gap-2"
+      className="graphs-chart-title flex items-center gap-2"
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       title={onClick ? 'Open diff for the selected period' : undefined}
@@ -551,7 +553,7 @@ const ChartTitle = ({ icon, children, help, onClick }: { icon: ReactNode; childr
         event.preventDefault();
         onClick();
       }}
-      style={{ margin: '0 0 16px 0', fontSize: '14px', minWidth: 0, cursor: onClick ? 'pointer' : undefined }}
+      style={{ fontSize: '14px', minWidth: 0, cursor: onClick ? 'pointer' : undefined }}
     >
       {icon}
       <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{children}</span>
@@ -561,14 +563,23 @@ const ChartTitle = ({ icon, children, help, onClick }: { icon: ReactNode; childr
 };
 
 type TitledContentProps = { children: ReactNode; icon: ReactNode; title: ReactNode };
-type ChartCardProps = TitledContentProps & { help: string; onTitleClick?: () => void; panel?: boolean; style?: CSSProperties };
+type ChartCardProps = TitledContentProps & { help: string; onTitleClick?: () => void; panel?: boolean; style?: CSSProperties; controls?: ReactNode };
 
-const ChartCard = ({ children, help, icon, onTitleClick, title, panel = true, style }: ChartCardProps) => (
-  <div className={`graphs-chart-card${panel ? ' glass-panel' : ''}`} style={{ ...CARD_STYLE, ...style }}>
-    <ChartTitle icon={icon} help={help} onClick={onTitleClick}>{title}</ChartTitle>
-    {children}
-  </div>
-);
+const ChartCard = ({ children, help, icon, onTitleClick, title, panel = true, style, controls }: ChartCardProps) => {
+  const heading = <ChartTitle icon={icon} help={help} onClick={onTitleClick}>{title}</ChartTitle>;
+
+  return (
+    <div className={`graphs-chart-card${panel ? ' glass-panel' : ''}`} style={{ ...CARD_STYLE, ...style }}>
+      {controls ? (
+        <div className="graphs-chart-card-header flex items-center justify-between gap-2 mb-4">
+          {heading}
+          {controls}
+        </div>
+      ) : heading}
+      {children}
+    </div>
+  );
+};
 
 type CollapsibleSectionProps = Omit<TitledContentProps, 'title'> & { contentStyle: CSSProperties; help?: string; title: string };
 
@@ -591,6 +602,7 @@ export function GraphsAnalyticsSections({
   capitalReturnSummary,
   activeCurrencies,
   allOrganizations,
+  allCountries,
   configuredOrganizations,
   allUsedCurrencies,
   allUsedTags,
@@ -609,6 +621,7 @@ export function GraphsAnalyticsSections({
   snapshotsByMonth,
   hasFlowEntries,
   orgTrendData,
+  countryTrendData,
   organizationCurrencyBreakdown,
   organizationCurrencyMonth,
   summaryStats,
@@ -620,6 +633,7 @@ export function GraphsAnalyticsSections({
   onOpenSnapshotDiff
 }: GraphsAnalyticsSectionsProps) {
   const [allocationMode, setAllocationMode] = useState<'percent' | 'value'>('value');
+  const [allocationGroup, setAllocationGroup] = useState<'organizations' | 'countries'>('organizations');
   const [selectedTagReturn, setSelectedTagReturn] = useState<TagReturnStat | null>(null);
   const [showCapitalReturnMonths, setShowCapitalReturnMonths] = useState(false);
   const [expandedTagMonth, setExpandedTagMonth] = useState<string | null>(null);
@@ -676,9 +690,12 @@ export function GraphsAnalyticsSections({
     return allocationMode === 'percent' ? normalizeStackData(tagDistributionData, allUsedTags) : tagDistributionData;
   }, [allocationMode, tagDistributionData, allUsedTags]);
 
-  const organizationAllocationData = useMemo(() => {
-    return allocationMode === 'percent' ? normalizeStackData(orgTrendData, allOrganizations) : orgTrendData;
-  }, [allocationMode, orgTrendData, allOrganizations]);
+  const showCountries = allocationGroup === 'countries';
+  const allocationKeys = showCountries ? allCountries : allOrganizations;
+  const allocationTrendData = showCountries ? countryTrendData : orgTrendData;
+  const groupedAllocationData = useMemo(() => {
+    return allocationMode === 'percent' ? normalizeStackData(allocationTrendData, allocationKeys) : allocationTrendData;
+  }, [allocationMode, allocationTrendData, allocationKeys]);
 
   const organizationColors = useMemo(() => new Map(
     allOrganizations.map((account, index) => [account, chartColors[index % chartColors.length]])
@@ -1261,12 +1278,25 @@ export function GraphsAnalyticsSections({
 
           <ChartCard
             icon={<Landmark size={16} className="text-secondary" />}
-            help={`Shows balances grouped by organization. Share mode normalizes every snapshot to 100%; Value mode converts balances to ${baseCurrency}. Click a legend item to hide it; double-click to isolate it.`}
-            title={<>Organizations ({allocationMode === 'percent' ? 'share' : baseCurrency})</>}
+            help={`Shows balances by ${showCountries ? 'the country recorded for each organization' : 'organization'} in each snapshot. Share mode shows percentages of the snapshot total. Value mode converts balances to ${baseCurrency} using each snapshot's rates. Click a legend item to hide it or double-click to isolate it.`}
+            title={`${showCountries ? 'Countries' : 'Organizations'} (${allocationMode === 'percent' ? 'share' : baseCurrency})`}
+            controls={(
+              <div role="group" aria-label="Group allocation by">
+                <SegmentedControl
+                  compact
+                  value={allocationGroup}
+                  onChange={setAllocationGroup}
+                  options={[
+                    { value: 'organizations', label: 'Organizations' },
+                    { value: 'countries', label: 'Countries' }
+                  ]}
+                />
+              </div>
+            )}
             style={{ gridColumn: 'span 2' }}
           >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={organizationAllocationData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+              <AreaChart data={groupedAllocationData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
                 <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
                 <YAxis
@@ -1276,11 +1306,11 @@ export function GraphsAnalyticsSections({
                   tickFormatter={(value) => allocationMode === 'percent' ? `${value}%` : formatCompact(value)}
                   style={{ fontSize: '12px' }}
                 />
-                <Tooltip content={<OrgCustomTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
-                <Legend onClick={(event) => handleLegendClickSmart('organizations', event, allOrganizations)} wrapperStyle={LEGEND_STYLE} />
-                {allOrganizations.map(orgName => {
-                  const color = getOrganizationColor(orgName);
-                  return <Area key={orgName} type="monotone" dataKey={orgName} stackId="1" stroke={color} fill={color} fillOpacity={0.4} hide={hiddenSeries.organizations[orgName]} />;
+                <Tooltip content={<AllocationTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
+                <Legend onClick={(event) => handleLegendClickSmart(allocationGroup, event, allocationKeys)} wrapperStyle={LEGEND_STYLE} />
+                {allocationKeys.map((name, index) => {
+                  const color = showCountries ? chartColors[index % chartColors.length] : getOrganizationColor(name);
+                  return <Area key={name} type="monotone" dataKey={name} stackId="1" stroke={color} fill={color} fillOpacity={0.4} hide={hiddenSeries[allocationGroup][name]} />;
                 })}
               </AreaChart>
             </ResponsiveContainer>
