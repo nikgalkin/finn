@@ -76,7 +76,11 @@ export const formatFullNumber = (value: number, maximumFractionDigits: number) =
   numberFormat(maximumFractionDigits, false).format(value)
 );
 
-export const formatFlowNumber = (value: number) => formatTrimmedNumber(value, FLOW_FRACTION_DIGITS_CAP);
+export const formatFlowNumber = (value: number) => {
+  // Strip floating-point noise beyond the supported precision before truncating.
+  const atFlowPrecision = Number(value.toFixed(FLOW_FRACTION_DIGITS_CAP));
+  return formatTrimmedNumber(atFlowPrecision, FLOW_FRACTION_DIGITS_CAP);
+};
 
 export const formatFullFlowNumber = (value: number) => formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP);
 

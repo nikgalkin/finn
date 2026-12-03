@@ -27,6 +27,13 @@ test('cuts every amount of a whole unit or more to two decimals', () => {
   assert.equal(formatFlowNumber(100_000 / 83), '1,204.81');
 });
 
+test('ignores floating-point noise before truncating summed flow amounts', () => {
+  assert.equal(formatFlowNumber(0.1 + 0.7), '0.8');
+  assert.equal(formatFlowNumber(0.12 + 0.11), '0.23');
+  const total = Array.from({ length: 1_000 }, () => 0.01).reduce((sum, amount) => sum + amount, 0);
+  assert.equal(formatFlowNumber(total), '10');
+});
+
 test('keeps two significant digits below one unit so an amount never reads as zero', () => {
   assert.equal(formatFlowNumber(0.5), '0.5');
   assert.equal(formatFlowNumber(0.0625), '0.062');

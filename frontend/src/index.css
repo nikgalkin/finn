@@ -220,6 +220,21 @@ a { color: var(--accent); text-decoration: none; }
 .transfer-route-header > div > span { color: var(--text-secondary); font-size: 13px; }
 .transfer-route-header .btn { flex: 0 0 auto; padding: 7px; }
 
+.transfer-route-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.transfer-route-filters .cash-flow-filter-selects {
+  --cash-flow-filter-columns: auto repeat(2, minmax(0, 1fr)) minmax(0, 130px);
+  flex: 1 1 410px;
+}
+.transfer-route-filters .btn { font-size: 12px; }
+
 .transfer-route-scroll { min-height: 0; overflow: auto; }
 .transfer-route-scroll:focus-visible { outline-offset: -2px; }
 
@@ -254,6 +269,7 @@ a { color: var(--accent); text-decoration: none; }
 .transfer-route-table tbody th { font-weight: 600; overflow-wrap: anywhere; }
 .transfer-route-table :is(th:not(:first-child), td) { text-align: right; font-variant-numeric: tabular-nums; }
 .transfer-route-table td { white-space: nowrap; }
+.transfer-route-table td.transfer-route-empty { padding: 16px; color: var(--text-secondary); text-align: left; white-space: normal; }
 .transfer-route-table small {
   display: block;
   margin-top: 3px;
@@ -3772,7 +3788,7 @@ main > .page-loader { animation: none; }
 
 .cash-flow-filter-selects {
   display: grid;
-  grid-template-columns: auto 150px 170px 160px;
+  grid-template-columns: var(--cash-flow-filter-columns, auto 150px 170px 160px);
   align-items: center;
   gap: 8px;
   min-width: 0;

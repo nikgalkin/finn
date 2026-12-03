@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cashFlowBetweenSnapshots, copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRouteAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
+import { cashFlowBetweenSnapshots, copyFlowPeriodEntries, filterTransferDetails, flowAccountBalances, flowBalanceChoices, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 import { applySnapshotBalanceAmounts, findFlowSnapshotRows, newFlowSnapshotChanges, previewFlowSnapshotAmounts } from '../src/lib/flowSnapshot.ts';
@@ -210,18 +210,74 @@ test('combines sending currencies per account and destination, using each monthâ
     ['Wallet', 'Broker', 'EUR', 0, [9], 1]
   ]);
 
-  assert.deepEqual(summarizeTransferRouteAmounts([routes[0]]), {
+  assert.deepEqual(summarizeTransferAmounts(routes[0].entries), {
     sent: new Map([['USD', 250], ['RUB', 500], ['GBP', 100]]),
     received: new Map([['EUR', 382]])
   });
-  assert.deepEqual(summarizeTransferRouteAmounts(routes.filter(route => route.fromAccount === 'Bank')), {
+  assert.deepEqual(summarizeTransferAmounts(routes.filter(route => route.fromAccount === 'Bank').flatMap(route => route.entries)), {
     sent: new Map([['USD', 370], ['RUB', 500], ['GBP', 100]]),
     received: new Map([['EUR', 382], ['RUB', 85], ['USD', 20]])
   });
-  assert.deepEqual(summarizeTransferRouteAmounts(routes.filter(route => route.to.account === 'Broker' && route.to.currency === 'EUR')), {
+  assert.deepEqual(summarizeTransferAmounts(routes.filter(route => route.to.account === 'Broker' && route.to.currency === 'EUR').flatMap(route => route.entries)), {
     sent: new Map([['USD', 250], ['RUB', 500], ['GBP', 200]]),
     received: new Map([['EUR', 467]])
   });
+});
+
+test('totals use only the visible transfers even when a hidden transfer shares the route', () => {
+  const transfer: FlowEntry = { ...income, entryType: 'transfer', amount: 100, toAccount: 'Broker', toCurrency: 'EUR', toAmount: 85, toTag: 'savings' };
+  const entries = [transfer, { ...transfer, id: transfer.id + 1, toTag: 'checking' }];
+  const [route] = summarizeTransferRoutes(entries, new Map(), 'RUB', '', '');
+
+  assert.deepEqual(summarizeTransferAmounts(route.entries.filter(entry => entry.toTag === 'savings')), {
+    sent: new Map([[transfer.currency, 100]]),
+    received: new Map([['EUR', 85]])
+  });
+  assert.deepEqual(summarizeTransferAmounts([]), { sent: new Map(), received: new Map() });
+});
+
+test('transfer filters offer only counterparties, tags and currencies compatible with the other filters', () => {
+  const all = { account: [], tag: [], currency: [] };
+  const transfer: FlowEntry = { ...income, entryType: 'transfer', tag: 'checking', toAccount: 'Broker', toCurrency: 'EUR', toTag: 'savings' };
+  const entries = [transfer, { ...transfer, toTag: '', toCurrency: 'USD' }, { ...transfer, toAccount: 'Wallet', toTag: 'cash', toCurrency: 'USD' }];
+
+  assert.deepEqual(filterTransferDetails(entries, 'from', { ...all, account: ['Broker'] }).tags, ['', 'savings']);
+  assert.deepEqual(filterTransferDetails(entries, 'from', { ...all, tag: ['savings'] }).currencies, ['EUR']);
+  const outgoing = filterTransferDetails(entries, 'from', { ...all, tag: [''], currency: ['USD'] });
+  assert.deepEqual(outgoing.accounts, ['Broker']);
+  assert.deepEqual(outgoing.tags, ['', 'cash']);
+  assert.deepEqual(outgoing.visibleEntries, [entries[1]]);
+
+  const incoming = filterTransferDetails([
+    transfer, { ...transfer, account: 'Wallet', tag: 'cash' }, { ...transfer, account: 'Union', tag: 'checking', currency: 'GBP' }
+  ], 'to', { ...all, account: ['Union'], tag: ['checking'] });
+  assert.deepEqual(incoming.accounts, [transfer.account, 'Union']);
+  assert.deepEqual(incoming.tags, ['checking']);
+  assert.deepEqual(incoming.currencies, ['GBP']);
+  assert.equal(incoming.visibleEntries[0].account, 'Union');
+
+  const edited = filterTransferDetails(entries, 'from', { account: ['Wallet', 'Closed Bank'], tag: ['Old tag'], currency: ['GBP'] });
+  assert.deepEqual(edited.activeFilters, { ...all, account: ['Wallet'] });
+  assert.deepEqual(edited.visibleEntries, [entries[2]]);
+});
+
+test('matches any selected value within a transfer filter and keeps selected options available for removal', () => {
+  const transfer: FlowEntry = { ...income, entryType: 'transfer', toAccount: 'Broker', toCurrency: 'EUR', toTag: 'savings' };
+  const entries = [
+    transfer,
+    { ...transfer, toCurrency: 'USD', toTag: 'checking' },
+    { ...transfer, toAccount: 'Wallet', toCurrency: 'USD', toTag: 'cash' },
+    { ...transfer, toAccount: 'Union', toCurrency: 'USD', toTag: 'checking' }
+  ];
+  const filters = { account: ['Broker', 'Wallet'], tag: ['checking', 'cash'], currency: ['USD'] };
+  const selected = filterTransferDetails(entries, 'from', filters);
+  assert.deepEqual(selected.visibleEntries, [entries[1], entries[2]]);
+  assert.deepEqual(selected.tags, ['cash', 'checking']);
+
+  const noMatch = filterTransferDetails(entries, 'from', { ...filters, account: ['Wallet'], tag: ['checking'] });
+  assert.deepEqual(noMatch.visibleEntries, []);
+  assert.deepEqual(noMatch.accounts, ['Broker', 'Union', 'Wallet']);
+  assert.deepEqual(noMatch.tags, ['cash', 'checking']);
 });
 
 test('saving an edited period preserves income and both transfer tags in the request', () => {

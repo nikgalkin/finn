@@ -1,11 +1,12 @@
-import { createContext, Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { Pencil, X } from 'lucide-react';
 import { ResponsiveContainer, Sankey, Tooltip, type SankeyLinkProps, type TooltipContentProps } from 'recharts';
 import { useBodyScrollLock } from '../../../hooks/useBodyScrollLock';
-import { sortFlowEntries, summarizeTransferRouteAmounts, transferEndpointKey, transferRouteKey, type TransferEndpoint, type TransferRoute } from '../../../lib/cashFlow';
+import { filterTransferDetails, sortFlowEntries, summarizeTransferAmounts, transferEndpointKey, transferRouteKey, type TransferEndpoint, type TransferFilters, type TransferRoute } from '../../../lib/cashFlow';
 import { formatFlowNumber, formatFullFlowAmount, formatFullFlowNumber, formatMonth } from '../../../lib/format';
 import { TRANSFER_RIBBON_RECIPIENT_PERCENT, TRANSFER_RIBBON_SENDER_PERCENT, transferRibbonGeometry } from '../../../lib/transferRibbon';
-import { getCurrencyColor, getOrgColor, type FlowEntry } from '../../../types';
+import { getCurrencyColor, getOrgColor, getTagColor, type FlowEntry } from '../../../types';
+import { AppSelect } from '../AppSelect';
 import { TransferAmountWarning } from '../TransferAmountWarning';
 import { GraphTooltip } from './GraphTooltip';
 
@@ -18,6 +19,7 @@ const tooltipContentStyle = { minWidth: `min(${minTooltipWidth}px, 100%)`, maxWi
 
 type TransferNode = { side: 'from'; name: string } | { side: 'to'; name: string; endpoint: TransferEndpoint };
 type TransferSelection = TransferNode | { routeKey: string };
+const EMPTY_TRANSFER_FILTERS: TransferFilters = { account: [], tag: [], currency: [] };
 const OrganizationColorContext = createContext(getOrgColor);
 
 const matchesNode = (route: TransferRoute, node: TransferNode) => (
@@ -190,23 +192,55 @@ function TransferTooltip({ active, payload, baseCurrency, routes }: Pick<Tooltip
   );
 }
 
-function TransferDetailsDialog({ routes, node, onEditTransfer, onClose }: {
+function TransferDetailsDialog({ routes, node, filters, openingHeight, onFiltersChange, onEditTransfer, onClose }: {
   routes: TransferRoute[];
   node?: TransferNode;
+  filters: TransferFilters;
+  openingHeight?: RefObject<number | null>;
+  onFiltersChange: (filters: TransferFilters) => void;
   onEditTransfer: (entry: FlowEntry) => void;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const getOrganizationColor = useContext(OrganizationColorContext);
   const entries = sortFlowEntries(routes.flatMap(route => route.entries));
-  const { sent, received } = summarizeTransferRouteAmounts(routes);
+  const { activeFilters, accounts, tags, currencies, visibleEntries } = filterTransferDetails(entries, node?.side ?? 'from', filters);
+  const counterpartyLabel = node?.side === 'to' ? 'From' : 'To';
+  const filtersActive = Object.values(activeFilters).some(values => values.length > 0);
+  const filterControls = [
+    {
+      field: 'account', label: 'organization', all: node?.side === 'to' ? 'All senders' : 'All recipients',
+      options: accounts.map(value => ({ value, label: value, color: getOrganizationColor(value) }))
+    },
+    {
+      field: 'tag', label: 'tag', all: 'All tags',
+      options: tags.map(value => ({ value, label: value || 'No tag', color: value ? getTagColor(value) : undefined }))
+    },
+    {
+      field: 'currency', label: 'currency', all: 'All currencies',
+      options: currencies.map(value => ({ value, label: value, color: getCurrencyColor(value) }))
+    }
+  ] as const;
+  const { sent, received } = summarizeTransferAmounts(visibleEntries);
   useBodyScrollLock();
+
+  useEffect(() => {
+    if (activeFilters !== filters) onFiltersChange(activeFilters);
+  }, [activeFilters, filters, onFiltersChange]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     dialog.showModal();
-    return () => dialog.close();
-  }, []);
+    if (openingHeight) {
+      openingHeight.current ??= dialog.getBoundingClientRect().height;
+      dialog.style.height = `${openingHeight.current}px`;
+    }
+    return () => {
+      dialog.close();
+      dialog.style.height = '';
+    };
+  }, [openingHeight]);
 
   return (
     <dialog
@@ -220,16 +254,43 @@ function TransferDetailsDialog({ routes, node, onEditTransfer, onClose }: {
         onClose();
       }}
       onClick={event => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) onClose();
       }}
     >
       <header className="transfer-route-header">
         <div>
           <h3 id="transfer-route-title">{node ? <TransferNodeTitle node={node} routes={routes} /> : <TransferRouteTitle route={routes[0]} />}</h3>
-          <span>{transferCount(entries.length)}</span>
+          <span aria-live="polite">{filtersActive ? `${visibleEntries.length} of ${transferCount(entries.length)}` : transferCount(entries.length)}</span>
         </div>
         <button type="button" className="btn" autoFocus aria-label="Close transfers" onClick={onClose}><X size={16} /></button>
       </header>
+      {node && (
+        <div className="transfer-route-filters">
+          <div className="cash-flow-filter-selects">
+            <span className="cash-flow-filter-group-title">Filters</span>
+            {filterControls.map(({ field, label, all, options }) => (
+              <div className="cash-flow-filter-field" key={field}>
+                <AppSelect
+                  multiple
+                  ariaLabel={`${counterpartyLabel} ${label}`}
+                  value={activeFilters[field].map(value => `:${value}`)}
+                  onChange={values => onFiltersChange({ ...activeFilters, [field]: values.map(value => value.slice(1)) })}
+                  options={[{ value: '', label: all, clearSelection: true }, ...options.map(option => ({ ...option, value: `:${option.value}` }))]}
+                  placeholder={all}
+                  searchable={options.length > 7}
+                  searchPlaceholder={`Find ${label}…`}
+                  dropdownWidth={field === 'currency' ? 150 : 240}
+                  dropdownAlign="left"
+                  height="28px"
+                />
+              </div>
+            ))}
+          </div>
+          <button type="button" className="btn" disabled={!filtersActive} onClick={() => onFiltersChange(EMPTY_TRANSFER_FILTERS)}>Clear filters</button>
+        </div>
+      )}
       <div className="transfer-route-scroll" tabIndex={0} role="region" aria-label="Transfer details">
         <dl className="transfer-route-totals">
           {[
@@ -239,7 +300,7 @@ function TransferDetailsDialog({ routes, node, onEditTransfer, onClose }: {
             <div key={label}>
               <dt>{label}</dt>
               <dd>
-                {sortedAmounts(amounts).map(([currency, amount]) => (
+                {amounts.size === 0 ? '—' : sortedAmounts(amounts).map(([currency, amount]) => (
                   <TransferAmount key={currency} amount={amount} currency={currency} />
                 ))}
               </dd>
@@ -251,7 +312,8 @@ function TransferDetailsDialog({ routes, node, onEditTransfer, onClose }: {
             <tr><th scope="col">Month</th><th scope="col">Sent</th><th scope="col">Received</th><th scope="col" aria-label="Actions" /></tr>
           </thead>
           <tbody>
-            {entries.map(entry => {
+            {visibleEntries.length === 0 && <tr><td colSpan={4} className="transfer-route-empty">No transfers match the selected filters.</td></tr>}
+            {visibleEntries.map(entry => {
               const month = formatMonth(entry.month);
 
               return (
@@ -324,9 +386,11 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
 }) {
   const { data, columnSize } = useMemo(() => buildSankeyData(routes), [routes]);
   const chartRef = useRef<HTMLDivElement>(null);
+  const detailsOpeningHeight = useRef<number | null>(null);
   const [labelSpace, setLabelSpace] = useState(0);
   const [hoveredItem, setHoveredItem] = useState<TransferNode | TransferRoute | null>(null);
   const [selection, setSelection] = useState<TransferSelection | null>(null);
+  const [filters, setFilters] = useState(EMPTY_TRANSFER_FILTERS);
   const selectedNode = selection && 'side' in selection ? selection : undefined;
   const selectedRoutes = selection && !isEditingTransfer ? routes.filter(route => (
     'side' in selection ? matchesNode(route, selection) : transferRouteKey(route) === selection.routeKey
@@ -356,6 +420,8 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
 
   const openDetails = (selected: TransferSelection) => {
     setHoveredItem(null);
+    detailsOpeningHeight.current = null;
+    setFilters(EMPTY_TRANSFER_FILTERS);
     setSelection(selected);
   };
 
@@ -443,7 +509,11 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
         </ul>
       )}
       {selectedRoutes.length > 0 && (
-        <TransferDetailsDialog routes={selectedRoutes} node={selectedNode} onEditTransfer={onEditTransfer} onClose={() => setSelection(null)} />
+        <TransferDetailsDialog
+          routes={selectedRoutes} node={selectedNode} filters={filters}
+          openingHeight={selectedNode ? detailsOpeningHeight : undefined} onFiltersChange={setFilters}
+          onEditTransfer={onEditTransfer} onClose={() => setSelection(null)}
+        />
       )}
     </OrganizationColorContext>
   );

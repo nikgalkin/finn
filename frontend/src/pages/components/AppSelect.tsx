@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Plus, Search } from 'lucide-react';
@@ -14,16 +14,15 @@ export type AppSelectOption = {
   isCustom?: boolean;
   primary?: boolean;
   searchOnly?: boolean;
+  clearSelection?: boolean;
 };
 
 type AppSelectProps = {
   id?: string;
   name?: string;
   ariaLabel: string;
-  value: string;
   options: AppSelectOption[];
   placeholder: string;
-  onChange: (value: string) => void;
   searchable?: boolean;
   searchPlaceholder?: string;
   disabled?: boolean;
@@ -36,7 +35,10 @@ type AppSelectProps = {
   textAlign?: 'left' | 'center';
   showSelectedMeta?: boolean;
   allowCustom?: boolean;
-};
+} & (
+  | { multiple?: false; value: string; onChange: (value: string) => void }
+  | { multiple: true; value: readonly string[]; onChange: (values: string[]) => void }
+);
 
 type DropdownPosition = {
   top?: number;
@@ -59,6 +61,7 @@ export function AppSelect({
   name,
   ariaLabel,
   value,
+  multiple,
   options,
   placeholder,
   onChange,
@@ -89,12 +92,17 @@ export function AppSelect({
   const [position, setPosition] = useState<DropdownPosition>({ top: 0, left: 0, width: dropdownWidth, maxHeight: 320 });
   const hasSearch = searchable || allowCustom;
 
-  const selectedOption = options.find(option => option.value === value);
+  const selectedValues = useMemo(() => new Set(multiple ? value : [value]), [multiple, value]);
+  const selectedOptions = options.filter(option => selectedValues.has(option.value));
+  const selectedOption = selectedOptions[0];
+  const isSelected = useCallback((option: AppSelectOption) => (
+    multiple && option.clearSelection ? selectedValues.size === 0 : selectedValues.has(option.value)
+  ), [multiple, selectedValues]);
   const listedOptions = useMemo(
     () => options.some(option => option.searchOnly)
-      ? options.filter(option => !option.searchOnly || option.value === value)
+      ? options.filter(option => !option.searchOnly || selectedValues.has(option.value))
       : options,
-    [options, value]
+    [options, selectedValues]
   );
   const filteredOptions = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -111,8 +119,9 @@ export function AppSelect({
       isCustom: true
     }, ...filteredOptions];
   }, [allowCustom, filteredOptions, options, search]);
-  const selectedVisibleIndex = visibleOptions.findIndex(option => option.value === value && !option.disabled);
+  const selectedVisibleIndex = multiple ? -1 : visibleOptions.findIndex(option => isSelected(option) && !option.disabled);
   const firstVisibleEnabledIndex = visibleOptions.findIndex(option => !option.disabled);
+  const activeOptionId = visibleOptions[activeIndex] ? `${controlId}-option-${activeIndex}` : undefined;
   const dividerAfterIndex = useMemo(() => {
     let lastPrimaryIndex = -1;
     visibleOptions.forEach((option, index) => {
@@ -157,14 +166,17 @@ export function AppSelect({
     setPosition({ top, bottom, left, width, maxHeight });
   }, [dropdownAlign, dropdownMatchTriggerWidth, dropdownWidth]);
 
+  useLayoutEffect(() => {
+    if (isOpen) updatePosition();
+  }, [isOpen, updatePosition, value]);
+
   const open = useCallback((preferredDirection: 1 | -1 = 1) => {
     if (disabled) return;
     activeIndexSourceRef.current = 'sync';
-    updatePosition();
     setSearch('');
     setIsOpen(true);
 
-    const selectedIndex = listedOptions.findIndex(option => option.value === value && !option.disabled);
+    const selectedIndex = listedOptions.findIndex(option => isSelected(option) && !option.disabled);
     if (selectedIndex >= 0) {
       setActiveIndex(selectedIndex);
       return;
@@ -179,7 +191,7 @@ export function AppSelect({
         return;
       }
     }
-  }, [disabled, firstEnabledIndex, listedOptions, updatePosition, value]);
+  }, [disabled, firstEnabledIndex, isSelected, listedOptions]);
 
   const close = useCallback((restoreFocus = false) => {
     setIsOpen(false);
@@ -204,9 +216,15 @@ export function AppSelect({
 
   const select = useCallback((option: AppSelectOption) => {
     if (option.disabled) return;
+    if (multiple) {
+      if (option.clearSelection) onChange([]);
+      else if (selectedValues.has(option.value)) onChange(value.filter(item => item !== option.value));
+      else onChange([...value, option.value]);
+      return;
+    }
     onChange(option.value);
     close(true);
-  }, [close, onChange]);
+  }, [close, multiple, onChange, selectedValues, value]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -215,15 +233,21 @@ export function AppSelect({
       const target = event.target as Node;
       if (!triggerRef.current?.contains(target) && !dropdownRef.current?.contains(target)) close();
     };
-    const handlePositionChange = () => updatePosition();
+    const trigger = triggerRef.current;
+    const dialog = trigger?.closest('dialog[open]');
+    const resizeObserver = new ResizeObserver(updatePosition);
+    if (trigger) resizeObserver.observe(trigger, { box: 'border-box' });
+    // A centered dialog can move the trigger when its contents change height.
+    if (dialog) resizeObserver.observe(dialog, { box: 'border-box' });
 
     document.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('resize', handlePositionChange);
-    window.addEventListener('scroll', handlePositionChange, true);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
     return () => {
+      resizeObserver.disconnect();
       document.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('resize', handlePositionChange);
-      window.removeEventListener('scroll', handlePositionChange, true);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
     };
   }, [close, isOpen, updatePosition]);
 
@@ -231,7 +255,7 @@ export function AppSelect({
     if (!isOpen) return;
     activeIndexSourceRef.current = 'sync';
     setActiveIndex(selectedVisibleIndex >= 0 ? selectedVisibleIndex : firstVisibleEnabledIndex);
-  }, [firstVisibleEnabledIndex, isOpen, search, selectedVisibleIndex, value]);
+  }, [firstVisibleEnabledIndex, isOpen, search, selectedVisibleIndex]);
 
   useEffect(() => {
     if (!isOpen || activeIndex < 0 || activeIndexSourceRef.current === 'pointer') return;
@@ -281,7 +305,7 @@ export function AppSelect({
           break;
         }
       }
-    } else if (event.key === 'Enter' && activeIndex >= 0) {
+    } else if ((event.key === 'Enter' || (multiple && event.key === ' ' && event.currentTarget === optionsRef.current)) && activeIndex >= 0) {
       event.preventDefault();
       const option = visibleOptions[activeIndex];
       if (option) select(option);
@@ -314,7 +338,7 @@ export function AppSelect({
             placeholder={allowCustom ? 'Search or create…' : searchPlaceholder}
             aria-label={`${ariaLabel} search`}
             aria-controls={listboxId}
-            aria-activedescendant={activeIndex >= 0 ? `${controlId}-option-${activeIndex}` : undefined}
+            aria-activedescendant={activeOptionId}
           />
         </label>
       )}
@@ -323,13 +347,14 @@ export function AppSelect({
         className="app-select-options"
         role="listbox"
         aria-label={ariaLabel}
-        aria-activedescendant={activeIndex >= 0 ? `${controlId}-option-${activeIndex}` : undefined}
+        aria-multiselectable={multiple || undefined}
+        aria-activedescendant={activeOptionId}
         tabIndex={hasSearch ? -1 : 0}
         onKeyDown={handleNavigationKey}
         ref={optionsRef}
       >
         {visibleOptions.map((option, index) => {
-          const selected = option.value === value;
+          const selected = isSelected(option);
           const active = index === activeIndex;
           return (
             <button
@@ -339,7 +364,9 @@ export function AppSelect({
               className={`app-select-option${option.color ? ' has-color' : ''}${option.isCustom ? ' is-custom' : ''}${index === dividerAfterIndex ? ' has-divider-after' : ''}${selected ? ' is-selected' : ''}${active ? ' is-active' : ''}`}
               role="option"
               aria-selected={selected}
+              tabIndex={multiple ? -1 : undefined}
               disabled={option.disabled}
+              onMouseDown={multiple ? event => event.preventDefault() : undefined}
               onMouseEnter={() => {
                 if (!option.disabled) {
                   activeIndexSourceRef.current = 'pointer';
@@ -367,12 +394,15 @@ export function AppSelect({
         )}
       </div>
     </div>,
-    document.body
+    triggerRef.current?.closest('dialog[open]') ?? document.body
   ) : null;
 
   return (
-    <div className="app-select" style={{ width }}>
-      {name && <input type="hidden" name={name} value={value} />}
+    <div className="app-select" style={{ width }} onBlur={multiple ? event => {
+      const target = event.relatedTarget;
+      if (!triggerRef.current?.contains(target) && !dropdownRef.current?.contains(target)) close();
+    } : undefined}>
+      {name && [...selectedValues].map(value => <input key={value} type="hidden" name={name} value={value} />)}
       <button
         ref={triggerRef}
         id={controlId}
@@ -384,6 +414,7 @@ export function AppSelect({
         aria-expanded={isOpen}
         aria-controls={listboxId}
         aria-haspopup="listbox"
+        title={multiple && selectedOptions.length > 1 ? selectedOptions.map(option => option.label || option.value).join(', ') : undefined}
         disabled={disabled}
         onClick={() => (isOpen ? close() : open())}
         onKeyDown={event => {
@@ -407,8 +438,9 @@ export function AppSelect({
           {selectedOption?.color && (
             <span className="app-select-trigger-color" style={{ backgroundColor: selectedOption.color }} aria-hidden="true" />
           )}
-          <strong>{selectedOption?.label || selectedOption?.value || value || placeholder}</strong>
-          {showSelectedMeta && selectedOption?.meta && <small>{selectedOption.meta}</small>}
+          <strong>{selectedOption?.label || selectedOption?.value || (!multiple && value) || placeholder}</strong>
+          {multiple && selectedOptions.length > 1 ? <small>+{selectedOptions.length - 1}</small>
+            : showSelectedMeta && selectedOption?.meta && <small>{selectedOption.meta}</small>}
         </span>
         <ChevronDown size={16} aria-hidden="true" />
       </button>
