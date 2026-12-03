@@ -20,6 +20,12 @@ import { useSnapshotDiffHistory } from './hooks/useSnapshotDiffHistory';
 
 const CHART_COLORS = ['#3b82f6', '#10b981', '#eab308', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316', '#ef4444'];
 const LEGEND_DOUBLE_CLICK_WINDOW_MS = 700;
+const INITIAL_HIDDEN_SERIES: HiddenLegendSeries = {
+  currencies: {},
+  organizations: {},
+  countries: {},
+  tags: { untagged: true }
+};
 const getSignedPercent = (current: number, previous: number) => {
   if (previous === 0) return 0;
   return ((current - previous) / previous) * 100;
@@ -58,11 +64,7 @@ export default function GraphsPage() {
   const diffModalData = diffHistory.data;
   useEscapeToDashboard({ blocked: Boolean(diffModalData || editingTransfer) });
 
-  const [hiddenSeries, setHiddenSeries] = useState<HiddenLegendSeries>({
-    currencies: {},
-    organizations: {},
-    tags: { untagged: true }
-  });
+  const [hiddenSeries, setHiddenSeries] = useState(INITIAL_HIDDEN_SERIES);
   const [startMonth, setStartMonth] = useState('');
   const [endMonth, setEndMonth] = useState('');
   const lastLegendClickRef = useRef<{ group: LegendGroup; key: string; time: number } | null>(null);
@@ -125,9 +127,11 @@ export default function GraphsPage() {
     [baseCurrency, filteredSnapshots]
   );
   const allOrganizations = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => Object.keys(breakdown.organizations)), [snapshotBreakdowns]);
+  const allCountries = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => Object.keys(breakdown.countries)), [snapshotBreakdowns]);
   const allUsedCurrencies = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => breakdown.currencyKeys), [snapshotBreakdowns]);
   const allUsedTags = useMemo(() => collectKeys(snapshotBreakdowns, breakdown => breakdown.tagKeys), [snapshotBreakdowns]);
   const orgTrendData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allOrganizations, breakdown => breakdown.organizations, true);
+  const countryTrendData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allCountries, breakdown => breakdown.countries);
   const currencyDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedCurrencies, breakdown => breakdown.currencies);
   const tagDistributionData = buildBreakdownSeries(filteredSnapshots, snapshotBreakdowns, allUsedTags, breakdown => breakdown.tags);
 
@@ -484,7 +488,7 @@ export default function GraphsPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           {isAnythingHidden && (
             <button
-              onClick={() => setHiddenSeries({ currencies: {}, organizations: {}, tags: { untagged: true } })}
+              onClick={() => setHiddenSeries(INITIAL_HIDDEN_SERIES)}
               className="btn flex items-center gap-1.5"
               style={{ padding: '8px 16px', fontSize: '14px', borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(var(--accent-rgb), 0.05)' }}
             >
@@ -525,6 +529,7 @@ export default function GraphsPage() {
         } : undefined}
         activeCurrencies={activeCurrencies}
         allOrganizations={allOrganizations}
+        allCountries={allCountries}
         configuredOrganizations={settings.organizations}
         allUsedCurrencies={allUsedCurrencies}
         allUsedTags={allUsedTags}
@@ -543,6 +548,7 @@ export default function GraphsPage() {
         snapshotsByMonth={snapshotsByMonth}
         hasFlowEntries={flowEntries.length > 0}
         orgTrendData={orgTrendData}
+        countryTrendData={countryTrendData}
         organizationCurrencyBreakdown={organizationCurrencyBreakdown}
         organizationCurrencyMonth={latestSnapshot?.month}
         summaryStats={summaryStats}

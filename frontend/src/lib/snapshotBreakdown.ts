@@ -1,4 +1,5 @@
 import type { ParsedSnapshot } from '../types';
+import { getCountryByAlpha3, getCountryDisplayName } from './countries.ts';
 import { convertAmount } from './finance.ts';
 import { toNumber } from './number.ts';
 
@@ -11,6 +12,7 @@ export function buildSnapshotBreakdown(
 ) {
   const chart = mode === 'chart';
   const organizations: Record<string, number> = {};
+  const countries: Record<string, number> = {};
   const currencies: Record<string, number> = {};
   const tags: Record<string, number> = {};
   const currencyKeys = new Set<string>();
@@ -37,7 +39,9 @@ export function buildSnapshotBreakdown(
       });
     });
     if (org.name) organizations[org.name] = organizationValue;
+    const country = getCountryByAlpha3(org.country);
+    addValue(countries, country ? getCountryDisplayName(country) : 'Unspecified', organizationValue);
   });
 
-  return { organizations, currencies, tags, currencyKeys: [...currencyKeys], tagKeys: [...tagKeys] };
+  return { organizations, countries, currencies, tags, currencyKeys: [...currencyKeys], tagKeys: [...tagKeys] };
 }
