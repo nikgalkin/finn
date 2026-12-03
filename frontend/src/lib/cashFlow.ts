@@ -1,12 +1,13 @@
 import type { Balance, FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
 import { convertHistoricalAmount } from './finance.ts';
+import { formatFullFlowAmount } from './format.ts';
 import { snapshotFlowPeriod } from './snapshotMonth.ts';
 
-export const flowsBetweenSnapshots = (
+export const cashFlowBetweenSnapshots = (
   entries: FlowEntry[], previousMonth: string, currentMonth: string, timing: SnapshotTiming = 'end'
 ) => {
-  const { fromMonth, toMonth } = snapshotFlowPeriod(previousMonth, currentMonth, timing);
-  return entries.filter(entry => entry.month >= fromMonth && entry.month <= toMonth);
+  const period = snapshotFlowPeriod(previousMonth, currentMonth, timing);
+  return { period, entries: entries.filter(entry => entry.month >= period.fromMonth && entry.month <= period.toMonth) };
 };
 
 export type FlowPeriodSeed = Omit<FlowEntry, 'id' | 'month'>;
@@ -29,6 +30,16 @@ export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmo
   taxRate: number | string;
   toAmount: number | string;
 };
+
+export function hasSameCurrencyTransferMismatch({
+  entryType, currency, toCurrency, amount, toAmount
+}: Pick<FlowPeriodDraft, 'entryType' | 'currency' | 'toCurrency' | 'amount' | 'toAmount'>) {
+  if (entryType !== 'transfer' || !currency || currency !== toCurrency) return false;
+  const sent = Number(amount);
+  const received = Number(toAmount);
+  return Number.isFinite(sent) && sent > 0 && Number.isFinite(received) && received > 0
+    && formatFullFlowAmount(sent, currency) !== formatFullFlowAmount(received, currency);
+}
 
 export const withFlowEntryDefaults = (entry: FlowEntry): FlowEntry => ({
   ...entry,
@@ -154,8 +165,18 @@ export type TransferRoute = {
   value: number;
   sentByCurrency: Map<string, number>;
   received: number;
-  count: number;
+  entries: FlowEntry[];
   missingRateCount: number;
+};
+
+export const transferEndpointKey = ({ account, currency }: TransferEndpoint) => JSON.stringify([account, currency]);
+
+export const transferRouteKey = ({ fromAccount, to }: Pick<TransferRoute, 'fromAccount' | 'to'>) => (
+  JSON.stringify([fromAccount, to.account, to.currency])
+);
+
+const addCurrencyAmount = (totals: Map<string, number>, currency: string, amount: number) => {
+  totals.set(currency, (totals.get(currency) ?? 0) + amount);
 };
 
 export function summarizeTransferRoutes(
@@ -170,12 +191,13 @@ export function summarizeTransferRoutes(
     if (entry.entryType !== 'transfer' || (startMonth && entry.month < startMonth) || (endMonth && entry.month > endMonth)) continue;
 
     const { account, currency, toAccount, toCurrency } = entry;
-    const key = JSON.stringify([account, toAccount, toCurrency]);
+    const endpoints = { fromAccount: account, to: { account: toAccount, currency: toCurrency } };
+    const key = transferRouteKey(endpoints);
     let route = routes.get(key);
     if (!route) {
       route = {
-        fromAccount: account, to: { account: toAccount, currency: toCurrency },
-        value: 0, sentByCurrency: new Map(), received: 0, count: 0, missingRateCount: 0
+        ...endpoints,
+        value: 0, sentByCurrency: new Map(), received: 0, entries: [], missingRateCount: 0
       };
       routes.set(key, route);
     }
@@ -183,11 +205,58 @@ export function summarizeTransferRoutes(
     const value = convertHistoricalAmount(entry.amount, currency, baseCurrency, snapshotsByMonth.get(entry.month));
     if (Number.isFinite(value) && value > 0) route.value += value;
     else route.missingRateCount += 1;
-    route.sentByCurrency.set(currency, (route.sentByCurrency.get(currency) ?? 0) + entry.amount);
+    addCurrencyAmount(route.sentByCurrency, currency, entry.amount);
     route.received += entry.toAmount;
-    route.count += 1;
+    route.entries.push(entry);
   }
   return [...routes.values()].sort((left, right) => right.value - left.value);
+}
+
+export function summarizeTransferAmounts(entries: readonly FlowEntry[]) {
+  const sent = new Map<string, number>();
+  const received = new Map<string, number>();
+  for (const { currency, amount, toCurrency, toAmount } of entries) {
+    addCurrencyAmount(sent, currency, amount);
+    addCurrencyAmount(received, toCurrency, toAmount);
+  }
+  return { sent, received };
+}
+
+const TRANSFER_FILTER_FIELDS = ['account', 'tag', 'currency'] as const;
+export type TransferFilters = Record<typeof TRANSFER_FILTER_FIELDS[number], readonly string[]>;
+
+export function filterTransferDetails(entries: FlowEntry[], side: 'from' | 'to', filters: TransferFilters) {
+  const counterpartFields = side === 'from'
+    ? { account: 'toAccount', tag: 'toTag', currency: 'toCurrency' } as const
+    : { account: 'account', tag: 'tag', currency: 'currency' } as const;
+  let activeFilters = filters;
+
+  for (const field of TRANSFER_FILTER_FIELDS) {
+    const selected = filters[field];
+    if (selected.length === 0) continue;
+    const available = new Set(entries.map(entry => entry[counterpartFields[field]]));
+    const remaining = selected.filter(value => available.has(value));
+    if (remaining.length !== selected.length) activeFilters = { ...activeFilters, [field]: remaining };
+  }
+
+  const matchesField = (entry: FlowEntry, field: keyof TransferFilters) => (
+    activeFilters[field].length === 0 || activeFilters[field].includes(entry[counterpartFields[field]])
+  );
+  const availableOptions = (field: keyof TransferFilters) => {
+    const options = new Set(activeFilters[field]);
+    for (const entry of entries) {
+      if (TRANSFER_FILTER_FIELDS.every(other => other === field || matchesField(entry, other))) {
+        options.add(entry[counterpartFields[field]]);
+      }
+    }
+    return [...options].sort();
+  };
+
+  return {
+    activeFilters,
+    visibleEntries: entries.filter(entry => TRANSFER_FILTER_FIELDS.every(field => matchesField(entry, field))),
+    accounts: availableOptions('account'), tags: availableOptions('tag'), currencies: availableOptions('currency')
+  };
 }
 
 export const calculateFlowTax = (

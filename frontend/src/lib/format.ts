@@ -76,12 +76,23 @@ export const formatFullNumber = (value: number, maximumFractionDigits: number) =
   numberFormat(maximumFractionDigits, false).format(value)
 );
 
-export const formatFlowNumber = (value: number) => formatTrimmedNumber(value, FLOW_FRACTION_DIGITS_CAP);
+export const formatFlowNumber = (value: number) => {
+  // Strip floating-point noise beyond the supported precision before truncating.
+  const atFlowPrecision = Number(value.toFixed(FLOW_FRACTION_DIGITS_CAP));
+  return formatTrimmedNumber(atFlowPrecision, FLOW_FRACTION_DIGITS_CAP);
+};
+
+export const formatFullFlowNumber = (value: number) => formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP);
+
+export const formatSpendingMonths = (value: number) => {
+  const months = formatFullNumber(value, 1);
+  return `${months} ${months === '1' ? 'month' : 'months'}`;
+};
 
 export const formatFlowAmount = (value: number, currency: string) => `${formatFlowNumber(value)} ${currency}`;
 
 export const formatFullFlowAmount = (value: number, currency: string) => (
-  `${formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP)} ${currency}`
+  `${formatFullFlowNumber(value)} ${currency}`
 );
 
 const EXCHANGE_RATE_FRACTION_DIGITS = 1;

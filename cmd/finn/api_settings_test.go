@@ -2,9 +2,47 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestOrganizationColorSettingsRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newMigratedTestDB(t, ":memory:")
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+
+	const color = "#8b5cf6"
+	value := `{"organizations":[{"name":"Bank","color":"` + color + `"}]}`
+	saved := toolsRequest(t, router, http.MethodPost, "/api/settings", gin.H{"value": value})
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save settings = %d: %s", saved.Code, saved.Body)
+	}
+
+	var storedColor string
+	err := db.QueryRow("SELECT json_extract(value, '$.organizations[0].color') FROM settings WHERE key = 'master_data'").Scan(&storedColor)
+	if err != nil || storedColor != color {
+		t.Fatalf("stored color = %q, want %q (%v)", storedColor, color, err)
+	}
+
+	loaded := toolsRequest(t, router, http.MethodGet, "/api/settings", nil)
+	var response struct{ Value string }
+	if err := json.Unmarshal(loaded.Body.Bytes(), &response); err != nil || loaded.Code != http.StatusOK {
+		t.Fatalf("load settings = %d: %s (%v)", loaded.Code, loaded.Body, err)
+	}
+	var settings struct {
+		Organizations []struct{ Color string }
+	}
+	if err := json.Unmarshal([]byte(response.Value), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.Organizations) != 1 || settings.Organizations[0].Color != color {
+		t.Fatalf("loaded organizations = %#v", settings.Organizations)
+	}
+}
 
 func TestSettingsWithDefaultsAddsMissingLists(t *testing.T) {
 	value, err := settingsWithDefaults(`{"organizations":[]}`)

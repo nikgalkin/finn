@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripVertical, Save, Plus, RefreshCw, RotateCcw, Server, Trash2, TrendingUp, Wallet } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { API_URL, getCurrencyColor } from '../types';
-import type { CashFlowSettings, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
+import type { AppSettings, CashFlowSettings, ConfiguredOrganization, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
+import { normalizeOrganizations } from '../lib/organizationSettings';
+import { serializeSettingsForComparison } from '../lib/settingsComparison';
 import { SETTINGS_UPDATED_EVENT, useSettings } from '../hooks/useSettings';
 import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
 import { ConfirmLeaveModal } from './components/ConfirmLeaveModal';
 import { ArchiveOrganizationModal } from './components/ArchiveOrganizationModal';
 import { AppSelect, type AppSelectOption } from './components/AppSelect';
 import { CountrySelect } from './components/CountrySelect';
+import { OrganizationColorField } from './components/OrganizationColorField';
 import { HelpTooltip } from './components/HelpTooltip';
 import { PageLoader, Spinner } from './components/PageLoader';
 import { QuickHoverTooltip } from './components/QuickHoverTooltip';
@@ -40,7 +43,7 @@ const SETTINGS_LIST_VISIBLE_ROWS = 5;
 const ORGANIZATION_LIST_VISIBLE_ROWS = 6;
 const settingsListHeight = (visibleRows: number) => visibleRows * SETTINGS_ROW_HEIGHT + (visibleRows - 1) * SETTINGS_ROW_GAP;
 const listBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: `${SETTINGS_ROW_GAP}px`, maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto' as const, paddingRight: '4px' };
-const organizationListBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: `${SETTINGS_ROW_GAP}px`, maxHeight: `${settingsListHeight(ORGANIZATION_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto' as const, paddingRight: '4px', scrollBehavior: 'smooth' as const };
+const organizationListBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: `${SETTINGS_ROW_GAP}px`, maxHeight: `var(--settings-organization-list-height, ${settingsListHeight(ORGANIZATION_LIST_VISIBLE_ROWS)}px)`, overflowY: 'auto' as const, paddingRight: '4px', scrollBehavior: 'smooth' as const };
 const compactButtonStyle = { padding: '6px 12px', fontSize: '13px' };
 const iconButtonStyle = { padding: '8px' };
 const inputRowStyle = { height: '36px' };
@@ -185,7 +188,13 @@ const CurrencyField = ({ allowNone, currencies, description, label, onChange, ro
 };
 
 export default function Settings() {
-  const { settings, setSettings, loading } = useSettings();
+  const { settings: savedSettings, loading } = useSettings();
+  const [draftSettings, setDraftSettings] = useState<AppSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const settings = draftSettings ?? savedSettings;
+  const setSettings = (update: SetStateAction<AppSettings>) => {
+    setDraftSettings(current => typeof update === 'function' ? update(current ?? savedSettings) : update);
+  };
   const navigate = useNavigate();
   const [validationIssues, setValidationIssues] = useState<SettingsValidationIssue[]>([]);
   const [validatedCurrencyIndexes, setValidatedCurrencyIndexes] = useState<Set<number>>(() => new Set());
@@ -194,7 +203,6 @@ export default function Settings() {
   const [aiProbing, setAIProbing] = useState(false);
   const [draggedOrganizationIndex, setDraggedOrganizationIndex] = useState<number | null>(null);
   const [organizationDropTargetIndex, setOrganizationDropTargetIndex] = useState<number | null>(null);
-  const initialSettingsHash = useRef('');
   const scrollBodyRefs = useRef<Record<ScrollableSettingsListKey, HTMLDivElement | null>>({
     currencies: null,
     tags: null,
@@ -203,8 +211,9 @@ export default function Settings() {
     categories: null
   });
   const pendingScroll = useRef<ScrollableSettingsListKey | null>(null);
-  const currentSettingsHash = useMemo(() => JSON.stringify(settings), [settings]);
-  const isDirty = !!initialSettingsHash.current && initialSettingsHash.current !== currentSettingsHash;
+  const isDirty = useMemo(() => (
+    draftSettings !== null && serializeSettingsForComparison(draftSettings) !== serializeSettingsForComparison(savedSettings)
+  ), [draftSettings, savedSettings]);
   const duplicateOrganizations = useMemo(() => findDuplicateValues(settings.organizations.map(organization => organization.name)), [settings.organizations]);
   const duplicateCurrencies = useMemo(() => findDuplicateValues(settings.currencies), [settings.currencies]);
   const duplicateTags = useMemo(() => findDuplicateValues(settings.tags || []), [settings.tags]);
@@ -216,12 +225,6 @@ export default function Settings() {
   const archivedOrganizations = useMemo(() => (
     settings.organizations.map((organization, index) => ({ organization, index })).filter(({ organization }) => !!organization.archivedAt)
   ), [settings.organizations]);
-
-  useEffect(() => {
-    if (!loading && !initialSettingsHash.current) {
-      initialSettingsHash.current = currentSettingsHash;
-    }
-  }, [currentSettingsHash, loading]);
 
   useEffect(() => {
     const list = pendingScroll.current;
@@ -267,7 +270,8 @@ export default function Settings() {
     escapeBlocked: validationIssues.length > 0 || archiveImpact !== null
   });
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving) return;
     const issues: SettingsValidationIssue[] = [
       ...duplicateIssues(duplicateOrganizations, 'Organization', 'This organization is listed more than once.'),
       ...duplicateIssues(duplicateCurrencies, 'Currency', 'This currency is listed more than once.'),
@@ -313,10 +317,7 @@ export default function Settings() {
       nonYieldingTags: Array.from(new Set(
         (settings.nonYieldingTags || []).map(tag => tag.trim()).filter(Boolean)
       )),
-      organizations: settings.organizations.map(organization => ({
-        ...organization,
-        country: organization.country?.trim().toUpperCase() || undefined
-      })),
+      organizations: normalizeOrganizations(settings.organizations),
       cashFlow: {
         enabled: settings.cashFlow?.enabled ?? false,
         applyToSnapshot: settings.cashFlow?.applyToSnapshot ?? true,
@@ -330,20 +331,23 @@ export default function Settings() {
         categories: (settings.cashFlow?.categories || []).map(category => category.trim()).filter(Boolean)
       }
     };
-    fetch(`${API_URL}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: JSON.stringify(normalizedSettings) })
-    })
-    .then(res => {
-      if (res.ok) {
-        setSettings(normalizedSettings);
-        initialSettingsHash.current = JSON.stringify(normalizedSettings);
-        window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: normalizedSettings }));
-        alert('Settings saved!');
-      }
-      else alert('Failed to save');
-    });
+    setSaving(true);
+    try {
+      const response = await fetch(`${API_URL}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: JSON.stringify(normalizedSettings) })
+      });
+      if (!response.ok) throw new Error('Failed to save settings.');
+      window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: normalizedSettings }));
+      // A draft changed since submission still needs to be saved.
+      setDraftSettings(current => current === draftSettings ? null : current);
+      alert('Settings saved!');
+    } catch {
+      alert('Failed to save');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const updateList = (list: SettingsListKey, index: number, val: string) => {
@@ -398,8 +402,11 @@ export default function Settings() {
     setSettings({ ...settings, [list]: newList });
   };
 
-  const updateOrganization = (index: number, field: 'name' | 'country', value: string) => {
-    setSettings({ ...settings, organizations: replaceAt(settings.organizations, index, { ...settings.organizations[index], [field]: value }) });
+  const updateOrganization = (index: number, patch: Partial<ConfiguredOrganization>) => {
+    setSettings(current => ({
+      ...current,
+      organizations: replaceAt(current.organizations, index, { ...current.organizations[index], ...patch })
+    }));
   };
 
   const reorderOrganization = (fromIndex: number, toIndex: number, restoreFocus = false) => {
@@ -682,7 +689,7 @@ export default function Settings() {
       <div className="flex justify-between items-center mb-2">
         <div className="flex items-center gap-2">
           <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600 }}>Organizations</h3>
-          <HelpTooltip text="Drag organizations into your preferred order. Country is optional and stored as an ISO 3166-1 alpha-3 code, for example DEU or USA." ariaLabel="Organization settings explanation" width={320} />
+          <HelpTooltip text="Drag organizations into your preferred order. Choose a chart color or use Auto. Country is optional and stored as an ISO 3166-1 alpha-3 code, for example DEU or USA." ariaLabel="Organization settings explanation" width={320} />
         </div>
         <button className="btn" style={compactButtonStyle} onClick={addOrganization} aria-label="Add organization">
           <Plus size={14} /> Add
@@ -736,21 +743,24 @@ export default function Settings() {
               >
                 <GripVertical size={16} aria-hidden="true" />
               </button>
-              <input
-                id={`settings-organization-${index}-name`}
-                name={`settings-organization-${index}-name`}
-                className="input"
-                value={organization.name}
-                placeholder="Organization name"
-                onChange={event => updateOrganization(index, 'name', event.target.value)}
-                aria-invalid={isDuplicate}
-                title={isDuplicate ? 'Duplicate organization name' : undefined}
-                style={{ ...inputRowStyle, flex: 1, borderColor: isDuplicate ? 'var(--danger)' : undefined }}
-              />
-              {isDuplicate && (
-                <span style={{ color: 'var(--danger)', fontSize: '11px', fontWeight: 600 }}>Duplicate</span>
-              )}
-              <CountrySelect id={`organization-country-${index}`} value={organization.country} onChange={value => updateOrganization(index, 'country', value)} />
+              <div className="settings-organization-name">
+                <input
+                  id={`settings-organization-${index}-name`}
+                  name={`settings-organization-${index}-name`}
+                  className="input"
+                  value={organization.name}
+                  placeholder="Organization name"
+                  onChange={event => updateOrganization(index, { name: event.target.value })}
+                  aria-invalid={isDuplicate}
+                  title={isDuplicate ? 'Duplicate organization name' : undefined}
+                  style={inputRowStyle}
+                />
+                {isDuplicate && (
+                  <span style={{ color: 'var(--danger)', fontSize: '11px', fontWeight: 600 }}>Duplicate</span>
+                )}
+              </div>
+              <CountrySelect id={`organization-country-${index}`} value={organization.country} onChange={country => updateOrganization(index, { country })} />
+              <OrganizationColorField index={index} organization={organization} onChange={color => updateOrganization(index, { color })} />
               <button className="btn" style={{ ...iconButtonStyle, color: '#fbbf24', borderColor: 'rgba(var(--warning-rgb), 0.3)' }} onClick={() => requestArchiveOrganization(index)} title={`Archive ${organization.name || 'organization'}`}>
                 <Archive size={16} />
               </button>
@@ -770,8 +780,9 @@ export default function Settings() {
           <div id="settings-archived-organizations-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px', maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto', paddingRight: '4px' }}>
             {archivedOrganizations.map(({ organization, index }) => (
               <div key={index} className="flex items-center gap-2" style={{ minHeight: '36px', padding: '5px 8px 5px 12px', borderRadius: '8px', background: 'rgba(var(--surface-rgb), 0.38)', border: '1px solid var(--glass-border)' }}>
-                <span style={{ flex: 1, fontSize: '13px' }}>{organization.name}</span>
+                <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: '13px' }}>{organization.name}</span>
                 <span style={{ color: 'var(--text-secondary)', fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em' }}>{organization.country || '—'}</span>
+                <OrganizationColorField index={index} organization={organization} onChange={color => updateOrganization(index, { color })} />
                 <button className="btn" style={compactButtonStyle} onClick={() => restoreOrganization(index)} title={`Restore ${organization.name}`}>
                   <RotateCcw size={14} /> Restore
                 </button>
@@ -802,8 +813,8 @@ export default function Settings() {
               <span>Style Lab</span>
             </Link>
           </QuickHoverTooltip>
-          <button className="btn btn-primary" onClick={handleSave}>
-            <Save size={18} /> Save
+          <button className="btn btn-primary" onClick={() => void handleSave()} disabled={saving}>
+            {saving ? <><Spinner size={18} /> Saving…</> : <><Save size={18} /> Save</>}
           </button>
         </div>
       </div>
@@ -858,7 +869,7 @@ export default function Settings() {
             <div className="flex items-center gap-2">
               <span id="settings-tag-return-timing-label">Snapshot timing</span>
               <HelpTooltip
-                text="For the earnings and spending by balance tag in Graphs. Start of month: a November snapshot uses October movements. End of month: it uses November movements. Applies to the tag history only."
+                text="Matches Cash Flow to snapshots in the balance change and earnings charts. With Start of month, a November snapshot uses October movements. With End of month, it uses November movements."
                 ariaLabel="Snapshot timing explanation"
                 width={340}
               />

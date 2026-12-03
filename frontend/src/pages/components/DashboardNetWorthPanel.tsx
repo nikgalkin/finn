@@ -37,7 +37,7 @@ export type NetWorthPanelData = {
   secondaryRate: number | null;
   monthDelta: NetWorthDelta | null;
   yearDelta: NetWorthDelta | null;
-  organizations: NetWorthAllocation[];
+  organizations: Array<NetWorthAllocation & { color?: string }>;
   snapshots: number;
   allocation: NetWorthAllocation[];
   flow: NetWorthFlow | null;
@@ -492,7 +492,7 @@ function SplitVariant({ data, strip }: { data: NetWorthPanelData; strip: NetWort
             const percent = organizationTotal > 0 ? (item.value / organizationTotal) * 100 : 0;
             return (
               <div key={item.name} className="dashboard-pie-legend-row">
-                <span className="dashboard-pie-legend-marker" style={{ backgroundColor: allocationColor(index) }} />
+                <span className="dashboard-pie-legend-marker" style={{ backgroundColor: item.color ?? allocationColor(index) }} />
                 <span className="dashboard-pie-legend-name" title={item.name}>{item.name}</span>
                 <span className="dashboard-pie-legend-value">{percent.toFixed(1)}%</span>
               </div>

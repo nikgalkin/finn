@@ -2,6 +2,7 @@ import { Fragment, memo, useCallback, useMemo, useState, type CSSProperties, typ
 import { Link } from 'react-router-dom';
 import { Activity, ArrowLeftRight, ArrowRight, BarChart3, Check, ChevronDown, ChevronRight, Clock, Landmark, Layers, LineChart as LineChartIcon, Percent, TrendingUp, X } from 'lucide-react';
 import { AreaChart, Area, LineChart, Line, BarChart, Bar, ScatterChart, Scatter, CartesianGrid, XAxis, YAxis, ZAxis, Tooltip, ResponsiveContainer, Legend, Cell, LabelList, ReferenceLine } from 'recharts';
+import { useExpectedMonthlySpending } from '../../../hooks/useExpectedMonthlySpending';
 import {
   formatAllocationPercent,
   formatCompact,
@@ -14,15 +15,19 @@ import {
   formatPercent,
   formatSigned,
   formatSignedMoney,
+  formatSpendingMonths,
   getDeltaColor,
   getMoneyDeltaColor,
   getPercentDeltaColor
 } from '../../../lib/format';
 import type { TaggedCapitalReturnSummary as TagReturnStat } from '../../../lib/finance';
-import type { IncomeMultipleIssue, IncomeMultiplePoint } from '../../../lib/netWorthIncome';
+import { calculateSpendingCoverage, type IncomeMultipleIssue, type IncomeMultiplePoint, type MonthlySpending } from '../../../lib/netWorthIncome';
 import type { TransferRoute } from '../../../lib/cashFlow';
-import type { ParsedSnapshot } from '../../../types';
-import { getCurrencyColor, getTagColor } from '../../../types';
+import { createOrganizationColorLookup } from '../../../lib/organizationSettings';
+import type { SnapshotFlowPeriod } from '../../../lib/snapshotMonth';
+import { TRANSFER_RIBBON_RECIPIENT_PERCENT, TRANSFER_RIBBON_SENDER_PERCENT } from '../../../lib/transferRibbon';
+import type { ConfiguredOrganization, FlowEntry, ParsedSnapshot } from '../../../types';
+import { getCurrencyColor, getOrgColor, getTagColor } from '../../../types';
 import { HelpTooltip } from '../HelpTooltip';
 import { ModalPortal } from '../ModalPortal';
 import { ScrollForMore } from '../ScrollForMore';
@@ -43,6 +48,7 @@ type SummaryStat = {
 
 type CapitalReturnMonth = {
   month: string;
+  flowPeriod: SnapshotFlowPeriod;
   openingCapital: number;
   externalFlow: number;
   result: number;
@@ -78,19 +84,22 @@ type GraphsAnalyticsSectionsProps = {
   capitalReturnSummary?: CapitalReturnSummary;
   activeCurrencies: string[];
   allOrganizations: string[];
+  configuredOrganizations: ConfiguredOrganization[];
   allUsedCurrencies: string[];
   allUsedTags: string[];
   chartColors: string[];
   cashFlowMonthlyData: ChartDatum[];
   cashFlowEventsData: ChartDatum[];
   transferRoutes: TransferRoute[];
+  isEditingTransfer: boolean;
+  onEditTransfer: (entry: FlowEntry) => void;
   currencyDistributionData: ChartDatum[];
   currencyRatesData: ChartDatum[];
   decompositionData: ChartDatum[];
   hiddenSeries: HiddenLegendSeries;
   netWorthData: ChartDatum[];
   incomeMultiplePoints: IncomeMultiplePoint[];
-  latestSnapshot?: ParsedSnapshot;
+  snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>;
   hasFlowEntries: boolean;
   orgTrendData: ChartDatum[];
   organizationCurrencyBreakdown: OrganizationCurrencyBreakdown[];
@@ -303,19 +312,23 @@ const incomeIssueText = (issue: IncomeMultipleIssue) => {
 
 const incomeMonthCount = (count: number) => `${count} ${count === 1 ? 'month' : 'months'}`;
 
-const IncomeMultipleTooltip = ({ active, label, points, baseCurrency }: {
+const IncomeMultipleTooltip = ({ active, label, points, baseCurrency, budget, snapshotsByMonth }: {
   active?: boolean;
   label?: string;
   points: IncomeMultiplePoint[];
   baseCurrency: string;
+  budget: MonthlySpending | null;
+  snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>;
 }) => {
   if (!active || !label) return null;
   const point = points.find(item => item.month === label);
   if (!point) return null;
+  const coverage = calculateSpendingCoverage(point.netWorth, budget, baseCurrency, snapshotsByMonth.get(point.month));
   return (
     <GraphTooltip title={point.month} titleValue={point.multiple === null ? '—' : `${formatIncomeMultiple(point.multiple)} monthly income`} style={{ minWidth: '245px', maxWidth: '320px' }}>
       <div className="graph-tooltip-meta">
         {point.netWorth !== null && <><span>Net worth</span><strong>{formatMoney(point.netWorth, baseCurrency)}</strong></>}
+        {budget && <><span>At expected monthly spending</span><strong>{coverage.months === null ? coverage.error ?? '—' : formatSpendingMonths(coverage.months)}</strong></>}
         {point.averageIncome !== null && <><span>Average after-tax income</span><strong>{formatMoney(point.averageIncome, baseCurrency)}</strong></>}
         {point.windowStart && <><span>Window</span><strong>{point.windowStart} – {point.windowEnd} · {incomeMonthCount(point.windowMonths)}</strong></>}
       </div>
@@ -329,13 +342,14 @@ const IncomeMultipleTooltip = ({ active, label, points, baseCurrency }: {
   );
 };
 
-const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, latestSnapshot }: {
+const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, snapshotsByMonth }: {
   points: IncomeMultiplePoint[];
   baseCurrency: string;
   currencies: string[];
   hasFlowEntries: boolean;
-  latestSnapshot?: ParsedSnapshot;
+  snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>;
 }) => {
+  const spending = useExpectedMonthlySpending(baseCurrency);
   const latest = points.at(-1);
   const hasValue = points.some(point => point.multiple !== null);
   const help = 'Net worth divided by average monthly after-tax income from all recorded external incoming Cash Flow entries. Transfers are excluded; expenses are not subtracted. The window covers up to 12 calendar months, using each month’s historical rates. It starts no earlier than the first snapshot; a shorter history uses all months since the later of the first snapshot and first Cash Flow entry. Months without entries make affected values unavailable. The journal may be incomplete, so values can change when it is filled in. A pay rise can lower this ratio even as net worth rises. This is not an estimate of how long savings would last without work.';
@@ -355,7 +369,13 @@ const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, 
             No Cash Flow entries yet. <Link to="/flow">Open Cash Flow</Link> to record income.
           </div>
         )}
-        <ExpectedMonthlySpending netWorth={latest?.netWorth ?? null} baseCurrency={baseCurrency} currencies={currencies} snapshot={latestSnapshot} />
+        <ExpectedMonthlySpending
+          netWorth={latest?.netWorth ?? null}
+          baseCurrency={baseCurrency}
+          currencies={currencies}
+          snapshot={latest && snapshotsByMonth.get(latest.month)}
+          spending={spending}
+        />
       </div>
       {hasFlowEntries && (
         <>
@@ -369,7 +389,9 @@ const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, 
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
                 <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '11px' }} />
                 <YAxis width={54} stroke="var(--text-secondary)" tickFormatter={value => `${formatCompact(Number(value))}×`} style={{ fontSize: '11px' }} />
-                <Tooltip filterNull={false} content={<IncomeMultipleTooltip points={points} baseCurrency={baseCurrency} />} />
+                <Tooltip filterNull={false} content={
+                  <IncomeMultipleTooltip points={points} baseCurrency={baseCurrency} budget={spending.budget} snapshotsByMonth={snapshotsByMonth} />
+                } />
                 <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.65)" />
                 <Line type="linear" dataKey="multiple" name="Monthly incomes" stroke="#60a5fa" strokeWidth={2.5}
                   connectNulls={false} dot={{ r: 4, fill: '#60a5fa' }} activeDot={{ r: 6 }} />
@@ -382,10 +404,34 @@ const IncomeMultipleCard = ({ points, baseCurrency, currencies, hasFlowEntries, 
   );
 };
 
-type DecompositionSeries = { key: string; label: string; color: string };
+type DecompositionSeries = { key: string; label: string; color: string; help: string };
+
+const DECOMPOSITION_SERIES = {
+  externalFlow: {
+    key: 'External flow', label: 'External flow', color: '#3b82f6',
+    help: 'Recorded external income after tax − recorded external spending. Both use the closing snapshot’s exchange rates. Snapshot timing in Settings determines the Cash Flow period.'
+  },
+  capitalEarnings: {
+    key: 'Capital earnings', label: 'Capital earnings', color: '#10b981',
+    help: 'Closing balance − opening balance − External flow. Both balances use the closing snapshot’s exchange rates. Unrecorded movements can affect this estimate.'
+  },
+  balanceAmountChange: {
+    key: 'Organic flow', label: 'Balance amount change', color: '#10b981',
+    help: 'Closing balance − opening balance, with both balances valued at the closing snapshot’s exchange rates.'
+  },
+  fxImpact: {
+    key: 'FX Impact', label: 'FX impact', color: '#6366f1',
+    help: 'For each currency, multiply the opening balance by the closing rate minus the opening rate, then add the results. Each rate is the value of one unit in the base currency.'
+  }
+} satisfies Record<string, DecompositionSeries>;
+
+const formatFlowPeriod = ({ fromMonth, toMonth }: SnapshotFlowPeriod) => (
+  fromMonth === toMonth ? fromMonth : `${fromMonth} – ${toMonth}`
+);
 
 const DecompositionTooltip = ({ active, payload, label, baseCurrency, item }: any) => {
   if (!active || !payload || !payload.length) return null;
+  const flowPeriod: SnapshotFlowPeriod | undefined = payload[0].payload?.flowPeriod;
 
   return (
     <GraphTooltip
@@ -396,7 +442,9 @@ const DecompositionTooltip = ({ active, payload, label, baseCurrency, item }: an
         markerColor: item.color,
         value: <SignedMoney value={Number(payload[0].value || 0)} suffix={baseCurrency} />
       }]}
-    />
+    >
+      {item.key === 'External flow' && flowPeriod && <div className="graph-tooltip-note">Cash Flow period · {formatFlowPeriod(flowPeriod)}</div>}
+    </GraphTooltip>
   );
 };
 
@@ -419,6 +467,7 @@ const DecompositionSmallMultiples = ({
             <span style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 700 }}>
               <i style={{ width: '8px', height: '8px', borderRadius: '2px', background: item.color }} />
               {item.label}
+              <HelpTooltip text={item.help} ariaLabel={`How ${item.label} is calculated`} />
             </span>
             <strong><SignedMoney value={total} suffix={baseCurrency} /></strong>
           </div>
@@ -542,19 +591,22 @@ export function GraphsAnalyticsSections({
   capitalReturnSummary,
   activeCurrencies,
   allOrganizations,
+  configuredOrganizations,
   allUsedCurrencies,
   allUsedTags,
   chartColors,
   cashFlowMonthlyData,
   cashFlowEventsData,
   transferRoutes,
+  isEditingTransfer,
+  onEditTransfer,
   currencyDistributionData,
   currencyRatesData,
   decompositionData,
   hiddenSeries,
   netWorthData,
   incomeMultiplePoints,
-  latestSnapshot,
+  snapshotsByMonth,
   hasFlowEntries,
   orgTrendData,
   organizationCurrencyBreakdown,
@@ -614,7 +666,7 @@ export function GraphsAnalyticsSections({
   const latestMonthByTag = new Map(latestMonthlyReturns.map(item => [item.tag, item]));
   const latestFlowPeriod = latestMonthlyReturns[0]?.flowPeriod;
   const latestMonthHint = `Latest snapshot ${latestSnapshotMonth} compared with the preceding snapshot${latestFlowPeriod
-    ? `; Cash Flow ${latestFlowPeriod.fromMonth} – ${latestFlowPeriod.toMonth}` : ''}.`;
+    ? ` · Cash Flow ${formatFlowPeriod(latestFlowPeriod)}` : ''}.`;
 
   const currencyAllocationData = useMemo(() => {
     return allocationMode === 'percent' ? normalizeStackData(currencyDistributionData, allUsedCurrencies) : currencyDistributionData;
@@ -627,6 +679,14 @@ export function GraphsAnalyticsSections({
   const organizationAllocationData = useMemo(() => {
     return allocationMode === 'percent' ? normalizeStackData(orgTrendData, allOrganizations) : orgTrendData;
   }, [allocationMode, orgTrendData, allOrganizations]);
+
+  const organizationColors = useMemo(() => new Map(
+    allOrganizations.map((account, index) => [account, chartColors[index % chartColors.length]])
+  ), [allOrganizations, chartColors]);
+  const configuredOrganizationColor = useMemo(() => createOrganizationColorLookup(configuredOrganizations), [configuredOrganizations]);
+  const getOrganizationColor = useCallback((account: string) => (
+    configuredOrganizationColor(account) ?? organizationColors.get(account) ?? getOrgColor(account)
+  ), [configuredOrganizationColor, organizationColors]);
 
   const organizationCurrencies = useMemo(() => Array.from(new Set(
     organizationCurrencyBreakdown.flatMap(item => item.holdings.map(holding => holding.currency))
@@ -641,16 +701,9 @@ export function GraphsAnalyticsSections({
     item.holdings.some(holding => !hiddenSeries.currencies[holding.currency] && holding.percent > 0)
   )), [hiddenSeries.currencies, organizationCurrencyChartData]);
 
-  const decompositionSeries: DecompositionSeries[] = cashFlowEnabled
-    ? [
-        { key: 'External flow', label: 'External flow', color: '#3b82f6' },
-        { key: 'Capital earnings', label: 'Capital earnings', color: '#10b981' },
-        { key: 'FX Impact', label: 'FX impact', color: '#6366f1' }
-      ]
-    : [
-        { key: 'Organic flow', label: 'Balance amount change', color: '#10b981' },
-        { key: 'FX Impact', label: 'FX impact', color: '#6366f1' }
-      ];
+  const decompositionSeries = cashFlowEnabled
+    ? [DECOMPOSITION_SERIES.externalFlow, DECOMPOSITION_SERIES.capitalEarnings, DECOMPOSITION_SERIES.fxImpact]
+    : [DECOMPOSITION_SERIES.balanceAmountChange, DECOMPOSITION_SERIES.fxImpact];
 
   const allocationFormatter = (value: any) => {
     const num = Number(value || 0);
@@ -935,7 +988,7 @@ export function GraphsAnalyticsSections({
                     <ArrowRight size={11} />
                     <span>{formatNumber(month.openingCapital + month.externalFlow + month.result)} {baseCurrency}</span>
                   </strong>
-                  <strong style={{ color: month.recordedMovements === 0 ? 'var(--warning)' : getMoneyDeltaColor(month.externalFlow) }}>
+                  <strong title={`Cash Flow period · ${formatFlowPeriod(month.flowPeriod)}`} style={{ color: month.recordedMovements === 0 ? 'var(--warning)' : getMoneyDeltaColor(month.externalFlow) }}>
                     {month.recordedMovements === 0 ? 'none recorded' : `${formatSigned(month.externalFlow)} ${baseCurrency}`}
                   </strong>
                   <strong style={{ color: getMoneyDeltaColor(month.result) }}>{formatSigned(month.result)} {baseCurrency}</strong>
@@ -1032,7 +1085,7 @@ export function GraphsAnalyticsSections({
                     </button>
                     {isExpanded && (
                       <div className="capital-return-tag-modal-month-detail">
-                        {month.flowPeriod && <p>Cash Flow period: {month.flowPeriod.fromMonth}{month.flowPeriod.toMonth !== month.flowPeriod.fromMonth ? ` – ${month.flowPeriod.toMonth}` : ''}.</p>}
+                        {month.flowPeriod && <p>Cash Flow period · {formatFlowPeriod(month.flowPeriod)}</p>}
                         <div className={`capital-return-tag-modal-formula${month.classificationChange !== 0 ? ' has-classification' : ''}`}>
                           <div>
                             <span>Opening balance</span>
@@ -1162,9 +1215,7 @@ export function GraphsAnalyticsSections({
 
           <ChartCard
             icon={<ArrowLeftRight size={16} style={{ color: '#10b981' }} />}
-            help={cashFlowEnabled
-              ? `Each component has its own scale so smaller earnings and FX changes remain visible next to large deposits or withdrawals. Red bars are negative. Internal transfers are excluded from external flow.`
-              : `Balance amount change and exchange-rate impact use separate scales so both remain readable. Red bars are negative.`}
+            help="Each component uses its own scale. Red bars are negative."
             title={<>{cashFlowEnabled ? 'What changed the balance' : 'Balance change and FX'} ({baseCurrency})</>}
             style={{ gridColumn: 'span 2', height: cashFlowEnabled ? '520px' : '390px' }}
           >
@@ -1227,8 +1278,8 @@ export function GraphsAnalyticsSections({
                 />
                 <Tooltip content={<OrgCustomTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
                 <Legend onClick={(event) => handleLegendClickSmart('organizations', event, allOrganizations)} wrapperStyle={LEGEND_STYLE} />
-                {allOrganizations.map((orgName, index) => {
-                  const color = chartColors[index % chartColors.length];
+                {allOrganizations.map(orgName => {
+                  const color = getOrganizationColor(orgName);
                   return <Area key={orgName} type="monotone" dataKey={orgName} stackId="1" stroke={color} fill={color} fillOpacity={0.4} hide={hiddenSeries.organizations[orgName]} />;
                 })}
               </AreaChart>
@@ -1255,39 +1306,6 @@ export function GraphsAnalyticsSections({
           </ChartCard>
         </div>
       </section>
-
-      <CollapsibleSection
-        icon={<LineChartIcon size={16} style={{ color: 'var(--accent)' }} />}
-        title="Exchange Rates"
-        help={`Shows historical rates stored in each snapshot. Values are rendered against ${baseCurrency}; very low nominal rates may be inverted so the line remains readable.`}
-        contentStyle={{ height: '350px', padding: '20px' }}
-      >
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={currencyRatesData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
-              <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="left" stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="right" orientation="right" stroke="#64748b" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
-              <Tooltip
-                content={<SimpleGraphTooltip formatter={(value, name, item) => {
-                  const isInverted = item.payload[`${name}_isInverted`];
-                  const num = formatExchangeRate(Number(value));
-                  return [isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`, name];
-                }} />}
-              />
-              <Legend onClick={(event) => handleLegendClickSmart('currencies', event, activeCurrencies)} wrapperStyle={LEGEND_STYLE} />
-              {activeCurrencies.map(currency => {
-                const samplePoint = currencyRatesData[0];
-                const isHighNominal = samplePoint && samplePoint[`${currency}_isInverted`] === true;
-                const yAxisId = isHighNominal ? 'right' : 'left';
-
-                return (
-                  <Line key={currency} yAxisId={yAxisId} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
-                );
-              })}
-            </LineChart>
-          </ResponsiveContainer>
-      </CollapsibleSection>
 
       {cashFlowEnabled && (
         <CollapsibleSection
@@ -1366,11 +1384,17 @@ export function GraphsAnalyticsSections({
             <ChartCard
               panel={false}
               icon={<ArrowLeftRight size={16} style={{ color: '#3b82f6' }} />}
-              help={`Each ribbon groups transfers from one account to a receiving account and currency. Its width reflects the amount sent in ${baseCurrency}, using the snapshot rate for each transfer month.`}
+              help={`Each ribbon groups transfers from one account to a receiving account and currency. Its width reflects the amount sent in ${baseCurrency}, using the snapshot rate for each transfer month. Its color mixes ${TRANSFER_RIBBON_SENDER_PERCENT}% of the sender’s color and ${TRANSFER_RIBBON_RECIPIENT_PERCENT}% of the recipient’s. Select a ribbon or account label to see its transfers.`}
               title={<>Internal Transfers ({baseCurrency})</>}
               style={{ height: 'auto', gridColumn: '1 / -1' }}
             >
-              <TransferSankey routes={transferRoutes} baseCurrency={baseCurrency} />
+              <TransferSankey
+                routes={transferRoutes}
+                baseCurrency={baseCurrency}
+                getOrganizationColor={getOrganizationColor}
+                isEditingTransfer={isEditingTransfer}
+                onEditTransfer={onEditTransfer}
+              />
             </ChartCard>
 
             <IncomeMultipleCard
@@ -1378,10 +1402,43 @@ export function GraphsAnalyticsSections({
               baseCurrency={baseCurrency}
               currencies={currencies}
               hasFlowEntries={hasFlowEntries}
-              latestSnapshot={latestSnapshot}
+              snapshotsByMonth={snapshotsByMonth}
             />
         </CollapsibleSection>
       )}
+
+      <CollapsibleSection
+        icon={<LineChartIcon size={16} style={{ color: 'var(--accent)' }} />}
+        title="Exchange Rates"
+        help={`Shows historical rates stored in each snapshot. Values are rendered against ${baseCurrency}; very low nominal rates may be inverted so the line remains readable.`}
+        contentStyle={{ height: '350px', padding: '20px' }}
+      >
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={currencyRatesData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
+              <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
+              <YAxis yAxisId="left" stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <YAxis yAxisId="right" orientation="right" stroke="#64748b" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <Tooltip
+                content={<SimpleGraphTooltip formatter={(value, name, item) => {
+                  const isInverted = item.payload[`${name}_isInverted`];
+                  const num = formatExchangeRate(Number(value));
+                  return [isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`, name];
+                }} />}
+              />
+              <Legend onClick={(event) => handleLegendClickSmart('currencies', event, activeCurrencies)} wrapperStyle={LEGEND_STYLE} />
+              {activeCurrencies.map(currency => {
+                const samplePoint = currencyRatesData[0];
+                const isHighNominal = samplePoint && samplePoint[`${currency}_isInverted`] === true;
+                const yAxisId = isHighNominal ? 'right' : 'left';
+
+                return (
+                  <Line key={currency} yAxisId={yAxisId} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
+                );
+              })}
+            </LineChart>
+          </ResponsiveContainer>
+      </CollapsibleSection>
 
       <CollapsibleSection
         icon={<Clock size={16} style={{ color: '#eab308' }} />}

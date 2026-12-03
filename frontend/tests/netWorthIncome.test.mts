@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateNetWorthIncome } from '../src/lib/netWorthIncome.ts';
+import { calculateNetWorthIncome, calculateSpendingCoverage } from '../src/lib/netWorthIncome.ts';
 import { normalizeSnapshotRates } from '../src/lib/finance.ts';
 import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
 
@@ -17,6 +17,17 @@ const flow = (date: string, amount: number, extra: Partial<FlowEntry> = {}): Flo
 });
 const calculate = (snapshots: ParsedSnapshot[], entries: FlowEntry[], currency = 'RUB') =>
   calculateNetWorthIncome(snapshots, entries, currency, new Date(2026, 8, 25));
+
+test('spending coverage values the same budget at each snapshot rate', () => {
+  const budget = { amount: 1_000, currency: 'USD' };
+  const earlier = snapshot('2026-11', 4_000_000, 'RUB', { RUB: 1, USD: 80 });
+  const later = snapshot('2026-12', 4_000_000, 'RUB', { RUB: 1, USD: 100 });
+  assert.equal(calculateSpendingCoverage(4_000_000, budget, 'RUB', earlier).months, 50);
+  assert.equal(calculateSpendingCoverage(4_000_000, budget, 'RUB', later).months, 40);
+  assert.deepEqual(calculateSpendingCoverage(4_000_000, budget, 'RUB'), { months: null, error: 'Rate unavailable' });
+  assert.deepEqual(calculateSpendingCoverage(null, budget, 'RUB', later), { months: null, error: 'Net worth unavailable' });
+  assert.equal(calculateSpendingCoverage(-100, budget, 'RUB', later).months, 0);
+});
 
 test('twelve months of income yield 24 monthly incomes', () => {
   const months = Array.from({ length: 12 }, (_, index) => month(index));

@@ -8,7 +8,7 @@ A movement can also carry a balance tag of its own. Leave it on **Auto** to deri
 
 ## Estimated earnings by tag
 
-Set **Settings → Cash Flow → Snapshot timing** to match your month labels. The switch defaults to **Start of month**: a November snapshot uses October movements, suitable for balances recorded on November 1–3. **End of month** matches it with November movements. A previously saved choice is preserved. This setting affects only earnings and spending by balance tag in Graphs, across the tag history. It does not change journal entries, other charts, or snapshot editors. If snapshots skip a month, tag estimates include all movements between the two snapshots.
+Set **Settings → Cash Flow → Snapshot timing** to match your month labels. With **Start of month**, a November snapshot uses October movements, suitable for balances recorded on November 1–3. **End of month** matches it with November movements. The setting applies to **What changed the balance**, estimated portfolio earnings, and earnings and spending by tag. If snapshots skip a month, these calculations include all Cash Flow months in the interval. Monthly Cash Flow charts follow the journal's calendar months.
 
 For capitalized interest, record contributions and withdrawals, including internal transfers, and let the change in the snapshot balance capture the interest. An incoming Cash Flow entry is treated as contributed money, even when its category describes interest; recording capitalized interest that way subtracts it from estimated earnings.
 

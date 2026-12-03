@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateTaggedCapitalReturns, summarizeTaggedCapitalReturns } from '../src/lib/finance.ts';
-import { flowsBetweenSnapshots } from '../src/lib/cashFlow.ts';
+import { calculateNetExternalFlow, calculateTaggedCapitalReturns, summarizeTaggedCapitalReturns } from '../src/lib/finance.ts';
+import { cashFlowBetweenSnapshots } from '../src/lib/cashFlow.ts';
 import { buildSnapshotBreakdown } from '../src/lib/snapshotBreakdown.ts';
 import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
 
@@ -271,10 +271,26 @@ test('a prior-month transfer is a contribution in start-of-month snapshots, not 
   const journal = [externalFlow(75000000, { month: '2026-10', entryType: 'transfer', currency: 'UZS', tag: 'deposit',
     toAccount: 'Anorbank', toTag: 'deposit', toCurrency: 'UZS', toAmount: 75000000 })];
   const result = calculateTaggedCapitalReturns(current, previous,
-    flowsBetweenSnapshots(journal, previous.month, current.month, 'start'), 'RUB').returns[0];
+    cashFlowBetweenSnapshots(journal, previous.month, current.month, 'start').entries, 'RUB').returns[0];
   assert.equal(result.details.find(detail => detail.account === 'Anorbank')!.result, 1000000);
   assert.equal(result.assignedFlow, 0);
   assert.equal(result.result, 17500);
+});
+
+test('portfolio external flow uses the snapshot window and closing rates across skipped months', () => {
+  const journal = [
+    externalFlow(1_000, { month: '2026-09' }),
+    externalFlow(100, { month: '2026-10', currency: 'USD', taxRate: 10 }),
+    externalFlow(500, { month: '2026-11', direction: 'out' }),
+    externalFlow(5_000, { month: '2026-11', entryType: 'transfer' }),
+    externalFlow(2_000, { month: '2026-12' })
+  ];
+  const rates = { RUB: 1, USD: 90 };
+  const start = cashFlowBetweenSnapshots(journal, '2026-10', '2026-12', 'start');
+  const end = cashFlowBetweenSnapshots(journal, '2026-10', '2026-12', 'end');
+  assert.deepEqual(start.period, { fromMonth: '2026-10', toMonth: '2026-11' });
+  assert.equal(calculateNetExternalFlow(start.entries, rates, 'RUB'), 7_600);
+  assert.equal(calculateNetExternalFlow(end.entries, rates, 'RUB'), 1_500);
 });
 
 test('keeps separate bank contributions and reconciles every detail to the tag total', () => {

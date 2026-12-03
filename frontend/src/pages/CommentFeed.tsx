@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ArrowLeftRight, ArrowUpRight, Calendar, Edit, MessageSquare, TrendingUp } from 'lucide-react';
-import { API_URL, getCurrencyColor, getTagColor } from '../types';
+import { API_URL, getCurrencyColor, getOrgColor, getTagColor } from '../types';
 import type { CommentItem, FlowDecomposition } from '../lib/finance';
 import type { ParsedSnapshot, Snapshot } from '../types';
 import { useSettings } from '../hooks/useSettings';
@@ -12,6 +12,7 @@ import { SnapshotDiffModal } from './components/SnapshotDiffModal';
 import { calculateFlowDecomposition, calculateTotals, extractComments, normalizeSnapshotRates } from '../lib/finance';
 import { CommentModal } from './components/SnapshotCommentModal';
 import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
+import { createOrganizationColorLookup } from '../lib/organizationSettings';
 import { DELTA_NEGATIVE_COLOR, DELTA_NEUTRAL_COLOR, DELTA_POSITIVE_COLOR, formatPercent, formatSignedMoney } from '../lib/format';
 import { PageLoader } from './components/PageLoader';
 import { SegmentedControl } from './components/SegmentedControl';
@@ -68,16 +69,6 @@ const HIGHLIGHT_RULES = {
 const HIGHLIGHT_BADGE_COLOR = '#f59e0b';
 const HIGHLIGHT_BADGE_BORDER = 'rgba(var(--warning-rgb), 0.35)';
 
-const getOrgColor = (orgName: string) => {
-  if (!orgName) return 'hsl(0, 0%, 50%)';
-  let hash = 0;
-  for (let i = 0; i < orgName.length; i++) {
-    hash = orgName.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 65%, 75%)`;
-};
-
 const median = (values: number[]) => {
   const sorted = values.filter(value => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
   if (sorted.length === 0) return 0;
@@ -117,7 +108,9 @@ const getCommentTitle = (comment: CommentItem) => {
   return 'Note';
 };
 
-const renderItemTitle = (item: FeedItem) => {
+type OrganizationColor = (name: string) => string;
+
+const renderItemTitle = (item: FeedItem, getOrganizationColor: OrganizationColor) => {
   const comment = item.comment;
 
   if (!comment) return item.title;
@@ -126,7 +119,7 @@ const renderItemTitle = (item: FeedItem) => {
 
   return (
     <>
-      <span style={{ color: getOrgColor(comment.orgName) }}>{comment.orgName}</span>
+      <span style={{ color: getOrganizationColor(comment.orgName) }}>{comment.orgName}</span>
       {comment.currency && (
         <>
           <span style={{ color: 'var(--text-secondary)' }}>·</span>
@@ -137,15 +130,15 @@ const renderItemTitle = (item: FeedItem) => {
   );
 };
 
-const getEntityColor = (entity: FeedEntity) => {
-  if (entity.kind === 'organization') return getOrgColor(entity.name);
+const getEntityColor = (entity: FeedEntity, getOrganizationColor: OrganizationColor) => {
+  if (entity.kind === 'organization') return getOrganizationColor(entity.name);
   if (entity.kind === 'currency') return getCurrencyColor(entity.name);
   return getTagColor(entity.name);
 };
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const renderColoredEntities = (text: string, entities?: FeedEntity[]) => {
+const renderColoredEntities = (text: string, entities: FeedEntity[] | undefined, getOrganizationColor: OrganizationColor) => {
   const uniqueEntities = Array.from(
     new Map((entities || []).filter(entity => entity.name).map(entity => [`${entity.kind}:${entity.name}`, entity])).values()
   ).sort((a, b) => b.name.length - a.name.length);
@@ -157,7 +150,7 @@ const renderColoredEntities = (text: string, entities?: FeedEntity[]) => {
   return text.split(matcher).map((part, index) => {
     const entity = byName.get(part);
     return entity
-      ? <span key={`${part}-${index}`} style={{ color: getEntityColor(entity), fontWeight: 700 }}>{part}</span>
+      ? <span key={`${part}-${index}`} style={{ color: getEntityColor(entity, getOrganizationColor), fontWeight: 700 }}>{part}</span>
       : part;
   });
 };
@@ -440,6 +433,8 @@ const buildFeedPeriods = (snapshots: ParsedSnapshot[], feedItems: FeedItem[], mo
 
 export default function CommentFeed() {
   const { settings } = useSettings();
+  const configuredOrganizationColor = useMemo(() => createOrganizationColorLookup(settings.organizations), [settings.organizations]);
+  const getOrganizationColor = (name: string) => configuredOrganizationColor(name) ?? getOrgColor(name);
   const baseCurrency = settings.baseCurrency || 'RUB';
   const { snapshots, setSnapshots, loading } = useSnapshots({ sort: 'asc', baseCurrency });
   const navigate = useNavigate();
@@ -535,7 +530,7 @@ export default function CommentFeed() {
         <div className="flex justify-between gap-4" style={{ alignItems: 'center', marginBottom: '6px' }}>
           <h3 style={{ display: 'flex', minWidth: 0, alignItems: 'center', flexWrap: 'wrap', gap: '7px', fontSize: '15px', lineHeight: '22px', margin: 0 }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
-              {isHighlight ? renderColoredEntities(item.title, item.entities) : renderItemTitle(item)}
+              {isHighlight ? renderColoredEntities(item.title, item.entities, getOrganizationColor) : renderItemTitle(item, getOrganizationColor)}
               {!isHighlight && renderCommentTags(item.comment)}
             </span>
             <span style={{
@@ -588,11 +583,11 @@ export default function CommentFeed() {
           </div>
         </div>
         <div style={{ whiteSpace: 'pre-wrap', color: 'var(--text-primary)', fontSize: '14px', lineHeight: 1.5 }}>
-          {isHighlight ? renderColoredEntities(item.text, item.entities) : item.text}
+          {isHighlight ? renderColoredEntities(item.text, item.entities, getOrganizationColor) : item.text}
         </div>
         {item.meta && (
           <div style={{ marginTop: '6px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-            {isHighlight ? renderColoredEntities(item.meta, item.entities) : item.meta}
+            {isHighlight ? renderColoredEntities(item.meta, item.entities, getOrganizationColor) : item.meta}
           </div>
         )}
       </article>
