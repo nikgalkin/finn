@@ -2,6 +2,19 @@ import type { FlowEntry, ParsedSnapshot } from '../types';
 import { calculateFlowTax } from './cashFlow.ts';
 import { convertHistoricalAmount, monthsBetween } from './finance.ts';
 
+export type MonthlySpending = { amount: number; currency: string };
+
+export function calculateSpendingCoverage(
+  netWorth: number | null, spending: MonthlySpending | null, baseCurrency: string, snapshot?: ParsedSnapshot
+) {
+  if (!spending || spending.amount <= 0) return { months: null, error: null };
+  const inBaseCurrency = convertHistoricalAmount(spending.amount, spending.currency, baseCurrency, snapshot);
+  if (!Number.isFinite(inBaseCurrency) || inBaseCurrency <= 0) return { months: null, error: 'Rate unavailable' };
+  if (netWorth === null) return { months: null, error: 'Net worth unavailable' };
+  const months = Math.max(0, netWorth) / inBaseCurrency;
+  return { months: Number.isFinite(months) ? months : null, error: null };
+}
+
 export type IncomeMultipleIssue = {
   kind: 'no_history' | 'missing_cash_flow' | 'missing_snapshot' | 'missing_income_snapshot' | 'missing_income_rate' | 'missing_net_worth_rate' | 'zero_average';
   month: string;

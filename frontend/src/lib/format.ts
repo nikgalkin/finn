@@ -80,6 +80,11 @@ export const formatFlowNumber = (value: number) => formatTrimmedNumber(value, FL
 
 export const formatFullFlowNumber = (value: number) => formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP);
 
+export const formatSpendingMonths = (value: number) => {
+  const months = formatFullNumber(value, 1);
+  return `${months} ${months === '1' ? 'month' : 'months'}`;
+};
+
 export const formatFlowAmount = (value: number, currency: string) => `${formatFlowNumber(value)} ${currency}`;
 
 export const formatFullFlowAmount = (value: number, currency: string) => (

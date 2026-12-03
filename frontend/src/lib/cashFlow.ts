@@ -3,11 +3,11 @@ import { convertHistoricalAmount } from './finance.ts';
 import { formatFullFlowAmount } from './format.ts';
 import { snapshotFlowPeriod } from './snapshotMonth.ts';
 
-export const flowsBetweenSnapshots = (
+export const cashFlowBetweenSnapshots = (
   entries: FlowEntry[], previousMonth: string, currentMonth: string, timing: SnapshotTiming = 'end'
 ) => {
-  const { fromMonth, toMonth } = snapshotFlowPeriod(previousMonth, currentMonth, timing);
-  return entries.filter(entry => entry.month >= fromMonth && entry.month <= toMonth);
+  const period = snapshotFlowPeriod(previousMonth, currentMonth, timing);
+  return { period, entries: entries.filter(entry => entry.month >= period.fromMonth && entry.month <= period.toMonth) };
 };
 
 export type FlowPeriodSeed = Omit<FlowEntry, 'id' | 'month'>;
@@ -169,6 +169,12 @@ export type TransferRoute = {
   missingRateCount: number;
 };
 
+export const transferEndpointKey = ({ account, currency }: TransferEndpoint) => JSON.stringify([account, currency]);
+
+export const transferRouteKey = ({ fromAccount, to }: Pick<TransferRoute, 'fromAccount' | 'to'>) => (
+  JSON.stringify([fromAccount, to.account, to.currency])
+);
+
 export function summarizeTransferRoutes(
   entries: FlowEntry[],
   snapshotsByMonth: ReadonlyMap<string, ParsedSnapshot>,
@@ -181,11 +187,12 @@ export function summarizeTransferRoutes(
     if (entry.entryType !== 'transfer' || (startMonth && entry.month < startMonth) || (endMonth && entry.month > endMonth)) continue;
 
     const { account, currency, toAccount, toCurrency } = entry;
-    const key = JSON.stringify([account, toAccount, toCurrency]);
+    const endpoints = { fromAccount: account, to: { account: toAccount, currency: toCurrency } };
+    const key = transferRouteKey(endpoints);
     let route = routes.get(key);
     if (!route) {
       route = {
-        fromAccount: account, to: { account: toAccount, currency: toCurrency },
+        ...endpoints,
         value: 0, sentByCurrency: new Map(), received: 0, entries: [], missingRateCount: 0
       };
       routes.set(key, route);

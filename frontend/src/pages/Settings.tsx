@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripVertical, Save, Plus, RefreshCw, RotateCcw, Server, Trash2, TrendingUp, Wallet } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { API_URL, getCurrencyColor } from '../types';
-import type { CashFlowSettings, ConfiguredOrganization, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
+import type { AppSettings, CashFlowSettings, ConfiguredOrganization, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
 import { normalizeOrganizations } from '../lib/organizationSettings';
@@ -188,7 +188,13 @@ const CurrencyField = ({ allowNone, currencies, description, label, onChange, ro
 };
 
 export default function Settings() {
-  const { settings, setSettings, loading } = useSettings();
+  const { settings: savedSettings, loading } = useSettings();
+  const [draftSettings, setDraftSettings] = useState<AppSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const settings = draftSettings ?? savedSettings;
+  const setSettings = (update: SetStateAction<AppSettings>) => {
+    setDraftSettings(current => typeof update === 'function' ? update(current ?? savedSettings) : update);
+  };
   const navigate = useNavigate();
   const [validationIssues, setValidationIssues] = useState<SettingsValidationIssue[]>([]);
   const [validatedCurrencyIndexes, setValidatedCurrencyIndexes] = useState<Set<number>>(() => new Set());
@@ -197,7 +203,6 @@ export default function Settings() {
   const [aiProbing, setAIProbing] = useState(false);
   const [draggedOrganizationIndex, setDraggedOrganizationIndex] = useState<number | null>(null);
   const [organizationDropTargetIndex, setOrganizationDropTargetIndex] = useState<number | null>(null);
-  const savedSettingsSignature = useRef('');
   const scrollBodyRefs = useRef<Record<ScrollableSettingsListKey, HTMLDivElement | null>>({
     currencies: null,
     tags: null,
@@ -206,8 +211,9 @@ export default function Settings() {
     categories: null
   });
   const pendingScroll = useRef<ScrollableSettingsListKey | null>(null);
-  const currentSettingsSignature = useMemo(() => serializeSettingsForComparison(settings), [settings]);
-  const isDirty = !!savedSettingsSignature.current && savedSettingsSignature.current !== currentSettingsSignature;
+  const isDirty = useMemo(() => (
+    draftSettings !== null && serializeSettingsForComparison(draftSettings) !== serializeSettingsForComparison(savedSettings)
+  ), [draftSettings, savedSettings]);
   const duplicateOrganizations = useMemo(() => findDuplicateValues(settings.organizations.map(organization => organization.name)), [settings.organizations]);
   const duplicateCurrencies = useMemo(() => findDuplicateValues(settings.currencies), [settings.currencies]);
   const duplicateTags = useMemo(() => findDuplicateValues(settings.tags || []), [settings.tags]);
@@ -219,12 +225,6 @@ export default function Settings() {
   const archivedOrganizations = useMemo(() => (
     settings.organizations.map((organization, index) => ({ organization, index })).filter(({ organization }) => !!organization.archivedAt)
   ), [settings.organizations]);
-
-  useEffect(() => {
-    if (!loading && !savedSettingsSignature.current) {
-      savedSettingsSignature.current = currentSettingsSignature;
-    }
-  }, [currentSettingsSignature, loading]);
 
   useEffect(() => {
     const list = pendingScroll.current;
@@ -270,7 +270,8 @@ export default function Settings() {
     escapeBlocked: validationIssues.length > 0 || archiveImpact !== null
   });
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving) return;
     const issues: SettingsValidationIssue[] = [
       ...duplicateIssues(duplicateOrganizations, 'Organization', 'This organization is listed more than once.'),
       ...duplicateIssues(duplicateCurrencies, 'Currency', 'This currency is listed more than once.'),
@@ -330,20 +331,23 @@ export default function Settings() {
         categories: (settings.cashFlow?.categories || []).map(category => category.trim()).filter(Boolean)
       }
     };
-    fetch(`${API_URL}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: JSON.stringify(normalizedSettings) })
-    })
-    .then(res => {
-      if (res.ok) {
-        setSettings(normalizedSettings);
-        savedSettingsSignature.current = serializeSettingsForComparison(normalizedSettings);
-        window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: normalizedSettings }));
-        alert('Settings saved!');
-      }
-      else alert('Failed to save');
-    });
+    setSaving(true);
+    try {
+      const response = await fetch(`${API_URL}/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: JSON.stringify(normalizedSettings) })
+      });
+      if (!response.ok) throw new Error('Failed to save settings.');
+      window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: normalizedSettings }));
+      // A draft changed since submission still needs to be saved.
+      setDraftSettings(current => current === draftSettings ? null : current);
+      alert('Settings saved!');
+    } catch {
+      alert('Failed to save');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const updateList = (list: SettingsListKey, index: number, val: string) => {
@@ -809,8 +813,8 @@ export default function Settings() {
               <span>Style Lab</span>
             </Link>
           </QuickHoverTooltip>
-          <button className="btn btn-primary" onClick={handleSave}>
-            <Save size={18} /> Save
+          <button className="btn btn-primary" onClick={() => void handleSave()} disabled={saving}>
+            {saving ? <><Spinner size={18} /> Saving…</> : <><Save size={18} /> Save</>}
           </button>
         </div>
       </div>
@@ -865,7 +869,7 @@ export default function Settings() {
             <div className="flex items-center gap-2">
               <span id="settings-tag-return-timing-label">Snapshot timing</span>
               <HelpTooltip
-                text="For the earnings and spending by balance tag in Graphs. Start of month: a November snapshot uses October movements. End of month: it uses November movements. Applies to the tag history only."
+                text="Matches Cash Flow to snapshots in the balance change and earnings charts. With Start of month, a November snapshot uses October movements. With End of month, it uses November movements."
                 ariaLabel="Snapshot timing explanation"
                 width={340}
               />

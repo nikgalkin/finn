@@ -12,6 +12,7 @@
   --accent-text: #93c5fd;
   --accent-text-alt: #c4b5fd;
   --bg-color: rgb(var(--surface-rgb));
+  --input-bg: rgba(var(--surface-rgb), 0.6);
   --text-primary: #f8fafc;
   --text-secondary: rgb(var(--muted-rgb));
   --accent: rgb(var(--accent-rgb));
@@ -125,13 +126,13 @@ a { color: var(--accent); text-decoration: none; }
   font: inherit;
   text-align: right;
 }
-.expected-monthly-spending-amount .app-select-trigger { padding: 3px 7px; gap: 4px; }
+.expected-monthly-spending-amount .app-select-trigger { padding: 3px 7px; gap: 4px; background: var(--input-bg); }
 .expected-monthly-spending output {
   display: block;
   overflow: hidden;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1259,7 +1260,7 @@ main > .page-loader { animation: none; }
 .segmented-control-option.is-active:hover { border-color: var(--accent); background: var(--accent); color: #fff; }
 
 .input {
-  background: rgba(var(--surface-rgb), 0.6);
+  background: var(--input-bg);
   border: 1px solid var(--glass-border);
   color: var(--text-primary);
   padding: 8px 12px;

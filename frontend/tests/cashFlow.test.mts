@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, flowsBetweenSnapshots, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRouteAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
+import { cashFlowBetweenSnapshots, copyFlowPeriodEntries, flowAccountBalances, flowBalanceChoices, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferRouteAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 import { applySnapshotBalanceAmounts, findFlowSnapshotRows, newFlowSnapshotChanges, previewFlowSnapshotAmounts } from '../src/lib/flowSnapshot.ts';
@@ -151,10 +151,13 @@ test('selects external movements and both transfer legs in the snapshot interval
   const entries: FlowEntry[] = ['2026-09', '2026-10', '2026-11'].flatMap(month => [
     { ...income, month }, { ...income, month, entryType: 'transfer' }
   ]);
-  assert.deepEqual(flowsBetweenSnapshots(entries, '2026-10', '2026-11', 'start'), entries.filter(entry => entry.month === '2026-10'));
-  assert.deepEqual(flowsBetweenSnapshots(entries, '2026-10', '2026-11'), entries.filter(entry => entry.month === '2026-11'));
-  assert.equal(flowsBetweenSnapshots(entries, '2026-09', '2026-11', 'start').length, 4);
-  assert.equal(flowsBetweenSnapshots(entries, '2026-11', '2026-11', 'start').length, 0);
+  assert.deepEqual(cashFlowBetweenSnapshots(entries, '2026-10', '2026-11', 'start'), {
+    period: { fromMonth: '2026-10', toMonth: '2026-10' },
+    entries: entries.filter(entry => entry.month === '2026-10')
+  });
+  assert.deepEqual(cashFlowBetweenSnapshots(entries, '2026-10', '2026-11').entries, entries.filter(entry => entry.month === '2026-11'));
+  assert.equal(cashFlowBetweenSnapshots(entries, '2026-09', '2026-11', 'start').entries.length, 4);
+  assert.equal(cashFlowBetweenSnapshots(entries, '2026-11', '2026-11', 'start').entries.length, 0);
   assert.equal(entries[0].month, '2026-09');
 });
 

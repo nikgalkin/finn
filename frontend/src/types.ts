@@ -137,15 +137,17 @@ export type LocalAIContextPreview = {
 
 export const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:8080/api';
 
-export const getOrgColor = (orgName: string) => {
-  if (!orgName) return 'hsl(0, 0%, 50%)';
+const hashColorKey = (key: string) => {
   let hash = 0;
-  for (let i = 0; i < orgName.length; i++) {
-    hash = orgName.charCodeAt(i) + ((hash << 5) - hash);
+  for (let i = 0; i < key.length; i++) {
+    hash = key.charCodeAt(i) + ((hash << 5) - hash);
   }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 65%, 75%)`;
+  return Math.abs(hash);
 };
+
+const hashedColor = (key: string) => `hsl(${hashColorKey(key) % 360}, 65%, 75%)`;
+
+export const getOrgColor = (orgName: string) => orgName ? hashedColor(orgName) : 'hsl(0, 0%, 50%)';
 
 export const getCurrencyColor = (currency: string) => {
   if (!currency) return 'hsl(0, 0%, 50%)';
@@ -157,28 +159,14 @@ export const getCurrencyColor = (currency: string) => {
     'EUR': 'hsl(35, 75%, 70%)',
   };
 
-  if (fixedColors[cur]) {
-    return fixedColors[cur];
-  }
-
-  let hash = 0;
-  for (let i = 0; i < cur.length; i++) {
-    hash = cur.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 65%, 75%)`;
+  return fixedColors[cur] ?? hashedColor(cur);
 };
 
 export const getTagColor = (tagName: string) => {
   if (!tagName || tagName === 'untagged') return '#475569';
 
-  let hash = 0;
-  for (let i = 0; i < tagName.length; i++) {
-    hash = tagName.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  
   const goldenRatioConjugate = 0.618033988749895;
-  const randomSeed = Math.abs(hash) / 1000;
+  const randomSeed = hashColorKey(tagName) / 1000;
   const hueFraction = (randomSeed * goldenRatioConjugate) % 1;
   
   const hue = (Math.round(hueFraction * 360) + 195) % 360;

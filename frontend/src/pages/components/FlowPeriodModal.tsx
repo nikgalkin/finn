@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
 import { API_URL, getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
+import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
 import { newFlowSnapshotChanges, type FlowSnapshotChange, type FlowSnapshotReviewState } from '../../lib/flowSnapshot';
@@ -18,6 +18,7 @@ import { useCloseOnEscape } from '../../hooks/useCloseOnEscape';
 import { CommentModal } from './SnapshotCommentModal';
 import { formatFlowNumber, formatMonth } from '../../lib/format';
 import { FlowSnapshotReview, type FlowSnapshotDraft } from './FlowSnapshotReview';
+import { TransferAmountWarning } from './TransferAmountWarning';
 
 type FlowPeriodModalProps = {
   month: string;
@@ -526,11 +527,7 @@ export function FlowPeriodModal({
                   <div className="cash-flow-field cash-flow-period-received">
                     <span className="cash-flow-period-received-label">
                       Received
-                      {hasSameCurrencyTransferMismatch(draft) && (
-                        <span className="cash-flow-transfer-warning" role="status" title="Check sent and received amounts in the same currency.">
-                          <AlertTriangle size={12} aria-hidden="true" /> Amounts differ
-                        </span>
-                      )}
+                      <TransferAmountWarning entry={draft} announce />
                       {!draft.id && (
                         <button
                           type="button"

@@ -1,5 +1,8 @@
 import type { SankeyLinkProps } from 'recharts';
 
+export const TRANSFER_RIBBON_SENDER_PERCENT = 70;
+export const TRANSFER_RIBBON_RECIPIENT_PERCENT = 100 - TRANSFER_RIBBON_SENDER_PERCENT;
+
 type RibbonLayout = Pick<SankeyLinkProps,
   'sourceX' | 'sourceY' | 'sourceControlX' | 'targetX' | 'targetY' | 'targetControlX' | 'linkWidth'
 >;

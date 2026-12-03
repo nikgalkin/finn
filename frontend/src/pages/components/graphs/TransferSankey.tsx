@@ -1,16 +1,16 @@
 import { createContext, Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
-import { AlertTriangle, Pencil, X } from 'lucide-react';
+import { Pencil, X } from 'lucide-react';
 import { ResponsiveContainer, Sankey, Tooltip, type SankeyLinkProps, type TooltipContentProps } from 'recharts';
 import { useBodyScrollLock } from '../../../hooks/useBodyScrollLock';
-import { hasSameCurrencyTransferMismatch, sortFlowEntries, summarizeTransferRouteAmounts, type TransferEndpoint, type TransferRoute } from '../../../lib/cashFlow';
+import { sortFlowEntries, summarizeTransferRouteAmounts, transferEndpointKey, transferRouteKey, type TransferEndpoint, type TransferRoute } from '../../../lib/cashFlow';
 import { formatFlowNumber, formatFullFlowAmount, formatFullFlowNumber, formatMonth } from '../../../lib/format';
-import { transferRibbonGeometry } from '../../../lib/transferRibbon';
+import { TRANSFER_RIBBON_RECIPIENT_PERCENT, TRANSFER_RIBBON_SENDER_PERCENT, transferRibbonGeometry } from '../../../lib/transferRibbon';
 import { getCurrencyColor, getOrgColor, type FlowEntry } from '../../../types';
+import { TransferAmountWarning } from '../TransferAmountWarning';
 import { GraphTooltip } from './GraphTooltip';
 
 const endpointLabel = ({ account, currency }: TransferEndpoint) => `${account}\u00a0(${currency})`;
 const routeLabel = (route: TransferRoute) => `${route.fromAccount} → ${endpointLabel(route.to)}`;
-const routeKey = (route: TransferRoute) => JSON.stringify([route.fromAccount, route.to.account, route.to.currency]);
 const transferCount = (count: number) => `${count} ${count === 1 ? 'transfer' : 'transfers'}`;
 const sortedAmounts = (amounts: ReadonlyMap<string, number>) => [...amounts].sort(([left], [right]) => left.localeCompare(right));
 const minTooltipWidth = 220;
@@ -68,15 +68,16 @@ function TransferNodeTitle({ node, routes }: { node: TransferNode; routes: Trans
     : <>To <TransferAccount account={node.endpoint.account} currencies={[node.endpoint.currency]} /></>;
 }
 
-function TransferAmount({ amount, currency, trimmed = false, approximate = false }: {
+function TransferAmount({ amount, currency, approximate = false }: {
   amount: number;
   currency: string;
-  trimmed?: boolean;
   approximate?: boolean;
 }) {
+  const shown = formatFlowNumber(amount);
+  const exact = formatFullFlowNumber(amount);
   return (
-    <span className="transfer-amount">
-      {approximate && '≈ '}{trimmed ? formatFlowNumber(amount) : formatFullFlowNumber(amount)}{' '}
+    <span className="transfer-amount" title={shown === exact ? undefined : `${exact} ${currency}`}>
+      {approximate && '≈ '}{shown}{' '}
       <CurrencyCode currency={currency} />
     </span>
   );
@@ -122,7 +123,7 @@ function buildSankeyData(routes: TransferRoute[]) {
 
   const nodeIndex = (node: TransferNode) => {
     const indices = node.side === 'from' ? sourceNodes : targetNodes;
-    const key = node.side === 'from' ? node.name : JSON.stringify([node.endpoint.account, node.endpoint.currency]);
+    const key = node.side === 'from' ? node.name : transferEndpointKey(node.endpoint);
     const existing = indices.get(key);
     if (existing !== undefined) return existing;
 
@@ -151,10 +152,10 @@ function TransferNodeTooltip({ node, routes, baseCurrency }: { node: TransferNod
   return (
     <GraphTooltip
       title={<TransferNodeTitle node={node} routes={connected} />}
-      titleValue={<TransferAmount amount={total} currency={outgoing ? baseCurrency : node.endpoint.currency} trimmed={outgoing} approximate={missingRateCount > 0} />}
+      titleValue={<TransferAmount amount={total} currency={outgoing ? baseCurrency : node.endpoint.currency} approximate={missingRateCount > 0} />}
       style={tooltipContentStyle}
       rows={connected.map(route => ({
-        key: outgoing ? JSON.stringify([route.to.account, route.to.currency]) : route.fromAccount,
+        key: outgoing ? transferEndpointKey(route.to) : route.fromAccount,
         label: outgoing ? <TransferAccount account={route.to.account} currencies={[route.to.currency]} /> : <OrganizationName account={route.fromAccount} />,
         value: outgoing ? <SentAmounts route={route} /> : <TransferAmount amount={route.received} currency={node.endpoint.currency} />,
         detail: transferCount(route.entries.length)
@@ -177,7 +178,7 @@ function TransferTooltip({ active, payload, baseCurrency, routes }: Pick<Tooltip
   return (
     <GraphTooltip
       title={<TransferRouteTitle route={route} />}
-      titleValue={<TransferAmount amount={route.value} currency={baseCurrency} trimmed approximate={route.missingRateCount > 0} />}
+      titleValue={<TransferAmount amount={route.value} currency={baseCurrency} approximate={route.missingRateCount > 0} />}
       style={tooltipContentStyle}
       rows={[
         { label: 'Sent', value: <SentAmounts route={route} /> },
@@ -266,11 +267,7 @@ function TransferDetailsDialog({ routes, node, onEditTransfer, onClose }: {
                   <td>
                     <TransferAmount amount={entry.toAmount} currency={entry.toCurrency} />
                     <TransferBalanceLabel account={node?.side === 'from' ? entry.toAccount : undefined} tag={entry.toTag} />
-                    {hasSameCurrencyTransferMismatch(entry) && (
-                      <span className="cash-flow-transfer-warning" title="Check sent and received amounts in the same currency.">
-                        <AlertTriangle size={12} aria-hidden="true" /> Amounts differ
-                      </span>
-                    )}
+                    <TransferAmountWarning entry={entry} />
                   </td>
                   <td>
                     <button
@@ -332,7 +329,7 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
   const [selection, setSelection] = useState<TransferSelection | null>(null);
   const selectedNode = selection && 'side' in selection ? selection : undefined;
   const selectedRoutes = selection && !isEditingTransfer ? routes.filter(route => (
-    'side' in selection ? matchesNode(route, selection) : routeKey(route) === selection.routeKey
+    'side' in selection ? matchesNode(route, selection) : transferRouteKey(route) === selection.routeKey
   )) : [];
   const hover = hoveredItem && ('side' in hoveredItem ? data.nodes.includes(hoveredItem) : routes.includes(hoveredItem)) ? hoveredItem : null;
   const chartHeight = Math.max(160, columnSize * 38 + 24);
@@ -402,16 +399,18 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
             }}
             link={props => {
               const { route } = data.links[props.index];
+              const fromColor = getOrganizationColor(route.fromAccount);
+              const toColor = getOrganizationColor(route.to.account);
               const active = hover && ('side' in hover ? matchesNode(route, hover) : route === hover);
               const emphasis = hover ? (active ? 'active' : 'muted') : undefined;
               return (
                 <TransferRibbon
                   {...props}
-                  color={getOrganizationColor(route.fromAccount)}
+                  color={`color-mix(in srgb, ${fromColor} ${TRANSFER_RIBBON_SENDER_PERCENT}%, ${toColor} ${TRANSFER_RIBBON_RECIPIENT_PERCENT}%)`}
                   emphasis={emphasis}
                   label={`View ${transferCount(route.entries.length)}: ${routeLabel(route)}`}
                   onMouseMove={moveTooltip}
-                  onOpen={() => openDetails({ routeKey: routeKey(route) })}
+                  onOpen={() => openDetails({ routeKey: transferRouteKey(route) })}
                 />
               );
             }}
@@ -432,8 +431,8 @@ export function TransferSankey({ routes, baseCurrency, getOrganizationColor, isE
       {unratedRoutes.length > 0 && (
         <ul className="transfer-sankey-note">
           {unratedRoutes.map(route => (
-            <li key={routeKey(route)}>
-              <button type="button" className="transfer-sankey-route-button" aria-haspopup="dialog" onClick={() => openDetails({ routeKey: routeKey(route) })}>
+            <li key={transferRouteKey(route)}>
+              <button type="button" className="transfer-sankey-route-button" aria-haspopup="dialog" onClick={() => openDetails({ routeKey: transferRouteKey(route) })}>
                 <TransferRouteTitle route={route} showSourceCurrencies={false} />
                 {' · '}<SentAmounts route={route} />
                 {' → '}<TransferAmount amount={route.received} currency={route.to.currency} />

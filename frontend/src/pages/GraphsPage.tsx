@@ -8,8 +8,7 @@ import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
 import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
-import { flowsBetweenSnapshots, sortFlowEntries, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
-import { snapshotFlowPeriod } from '../lib/snapshotMonth';
+import { cashFlowBetweenSnapshots, sortFlowEntries, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { GraphsAnalyticsSections, type HiddenLegendSeries, type LegendGroup } from './components/graphs/GraphsAnalyticsSections';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
@@ -52,7 +51,7 @@ export default function GraphsPage() {
   const [snapshotReloadKey, setSnapshotReloadKey] = useState(0);
   const { snapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency, reloadKey: snapshotReloadKey });
   const cashFlowEnabled = Boolean(settings.cashFlow?.enabled);
-  const tagReturnSnapshotTiming = settings.tagReturnSnapshotTiming || 'start';
+  const snapshotTiming = settings.tagReturnSnapshotTiming || 'start';
   const { entries: flowEntries, setEntries: setFlowEntries, error: flowError, loading: flowLoading } = useFlowEntries(cashFlowEnabled);
   const [editingTransfer, setEditingTransfer] = useState<Pick<FlowEntry, 'id' | 'month'> | null>(null);
   const diffHistory = useSnapshotDiffHistory('graphs-diff', snapshots);
@@ -181,6 +180,11 @@ export default function GraphsPage() {
   const previousSnapshotByMonth = useMemo(() => new Map(
     snapshots.map((snapshot, index) => [snapshot.month, index > 0 ? snapshots[index - 1] : null])
   ), [snapshots]);
+  const cashFlowBySnapshot = useMemo(() => new Map(cashFlowEnabled ? filteredSnapshots.flatMap(snapshot => {
+    const previous = previousSnapshotByMonth.get(snapshot.month);
+    if (!previous) return [];
+    return [[snapshot.month, cashFlowBetweenSnapshots(flowEntries, previous.month, snapshot.month, snapshotTiming)] as const];
+  }) : []), [cashFlowEnabled, filteredSnapshots, previousSnapshotByMonth, snapshotTiming, flowEntries]);
   const netWorthData = filteredSnapshots.map(snapshot => {
     const previousSnapshot = previousSnapshotByMonth.get(snapshot.month) || null;
     const total = getSnapshotTotalBase(snapshot);
@@ -210,9 +214,9 @@ export default function GraphsPage() {
       ? calculateFlowDecomposition(snapshot, previousSnapshot, baseCurrency)
       : { organicDelta: 0, fxImpactDelta: 0 };
 
-    if (cashFlowEnabled && previousSnapshot) {
-      const monthEntries = flowEntries.filter(entry => entry.month === snapshot.month);
-      const externalFlow = calculateNetExternalFlow(monthEntries, snapshot.data.rates, baseCurrency);
+    const cashFlow = cashFlowBySnapshot.get(snapshot.month);
+    if (previousSnapshot && cashFlow) {
+      const externalFlow = calculateNetExternalFlow(cashFlow.entries, snapshot.data.rates, baseCurrency);
       const previousCapital = calculateSnapshotTotalAtRates(previousSnapshot, snapshot.data.rates, baseCurrency);
       const estimated = calculateEstimatedCapitalReturn(organicDelta, previousCapital, externalFlow);
 
@@ -223,7 +227,8 @@ export default function GraphsPage() {
         'FX Impact': fxImpactDelta,
         returnRatePercent: estimated.ratePercent,
         openingCapital: previousCapital,
-        recordedMovements: monthEntries.length,
+        recordedMovements: cashFlow.entries.length,
+        flowPeriod: cashFlow.period,
         elapsedMonths: Math.max(1, monthsBetween(previousSnapshot.month, snapshot.month))
       };
     }
@@ -276,8 +281,7 @@ export default function GraphsPage() {
     () => cashFlowEnabled ? summarizeTransferRoutes(flowEntries, snapshotsByMonth, baseCurrency, startMonth, effectiveEndMonth) : [],
     [cashFlowEnabled, flowEntries, snapshotsByMonth, baseCurrency, startMonth, effectiveEndMonth]
   );
-  // Analytics is driven by snapshots, so movements recorded for a month that was
-  // never snapshotted silently reach no chart at all.
+  // The calendar-month Cash Flow charts need a snapshot for each plotted month.
   const monthsWithoutSnapshot = Array.from(new Set(flowEntries
     .filter(entry => entry.entryType !== 'transfer')
     .filter(entry => (!startMonth || entry.month >= startMonth) && (!effectiveEndMonth || entry.month <= effectiveEndMonth))
@@ -324,6 +328,7 @@ export default function GraphsPage() {
     .filter(point => point.openingCapital !== undefined)
     .map(point => ({
       month: String(point.month),
+      flowPeriod: point.flowPeriod,
       openingCapital: Number(point.openingCapital || 0),
       externalFlow: Number(point['External flow'] || 0),
       result: Number(point['Capital earnings'] || 0),
@@ -342,14 +347,13 @@ export default function GraphsPage() {
   const monthsWithoutRecordedFlow = capitalReturnMonths.filter(month => month.recordedMovements === 0).length;
   const calculateTaggedMonth = (snapshot: ParsedSnapshot) => {
     const previousSnapshot = previousSnapshotByMonth.get(snapshot.month);
-    if (!cashFlowEnabled || !previousSnapshot) return null;
-    const monthEntries = flowsBetweenSnapshots(flowEntries, previousSnapshot.month, snapshot.month, tagReturnSnapshotTiming);
-    const flowPeriod = snapshotFlowPeriod(previousSnapshot.month, snapshot.month, tagReturnSnapshotTiming);
-    const breakdown = calculateTaggedCapitalReturns(snapshot, previousSnapshot, monthEntries, baseCurrency, settings.nonYieldingTags || []);
+    const cashFlow = cashFlowBySnapshot.get(snapshot.month);
+    if (!previousSnapshot || !cashFlow) return null;
+    const breakdown = calculateTaggedCapitalReturns(snapshot, previousSnapshot, cashFlow.entries, baseCurrency, settings.nonYieldingTags || []);
     return {
       ...breakdown,
       month: snapshot.month,
-      returns: breakdown.returns.map(item => ({ ...item, month: snapshot.month, flowPeriod }))
+      returns: breakdown.returns.map(item => ({ ...item, month: snapshot.month, flowPeriod: cashFlow.period }))
     };
   };
   const taggedMonthBreakdowns = filteredSnapshots.map(calculateTaggedMonth).filter(item => item !== null);
@@ -368,15 +372,7 @@ export default function GraphsPage() {
     taggedReturnMonths.push(...breakdown.returns);
   });
   const tagReturnStats = summarizeTaggedCapitalReturns(taggedReturnMonths);
-  // The portfolio card keeps its existing same-month convention. This setting
-  // changes only the tag breakdown, including its spending estimates.
-  const nonYieldingResult = filteredSnapshots.reduce((sum, snapshot) => {
-    const previous = previousSnapshotByMonth.get(snapshot.month);
-    if (!cashFlowEnabled || !previous) return sum;
-    const returns = calculateTaggedCapitalReturns(snapshot, previous,
-      flowEntries.filter(entry => entry.month === snapshot.month), baseCurrency, settings.nonYieldingTags || []).returns;
-    return sum + returns.filter(item => item.kind === 'spending').reduce((subtotal, item) => subtotal + item.result, 0);
-  }, 0);
+  const nonYieldingResult = taggedReturnMonths.reduce((sum, item) => sum + (item.kind === 'spending' ? item.result : 0), 0);
   const summaryStats = [
     {
       label: 'Net worth',
@@ -544,7 +540,7 @@ export default function GraphsPage() {
         hiddenSeries={hiddenSeries}
         netWorthData={netWorthData}
         incomeMultiplePoints={incomeMultiplePoints}
-        latestSnapshot={latestSnapshot}
+        snapshotsByMonth={snapshotsByMonth}
         hasFlowEntries={flowEntries.length > 0}
         orgTrendData={orgTrendData}
         organizationCurrencyBreakdown={organizationCurrencyBreakdown}
