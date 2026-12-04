@@ -5,7 +5,8 @@ import type { FlowEntry, ParsedSnapshot } from '../types';
 import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
-import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
+import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateNetExternalFlow, calculateSnapshotTotalAtRates, calculateTaggedCapitalReturns, calculateTotals, convertAmount, monthsBetween, orientExchangeRate, summarizeTaggedCapitalReturns, type TaggedCapitalReturnMonth } from '../lib/finance';
+import type { ExchangeRatePoint } from '../lib/exchangeRates';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
 import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
 import { cashFlowBetweenSnapshots, sortFlowEntries, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
@@ -103,24 +104,20 @@ export default function GraphsPage() {
     return Array.from(currencies);
   }, [filteredSnapshots, baseCurrency]);
 
-  const currencyRatesData = filteredSnapshots.map(snapshot => {
-    const point: any = { month: snapshot.month };
+  const currencyRatesData = useMemo(() => filteredSnapshots.map(snapshot => {
+    const point: ExchangeRatePoint = { month: snapshot.month };
 
     activeCurrencies.forEach(currency => {
       const directRate = convertAmount(1, currency, baseCurrency, snapshot.data.rates);
-      if (directRate > 0) {
-        if (directRate < 1.0) {
-          point[currency] = parseFloat((1 / directRate).toFixed(2));
-          point[`${currency}_isInverted`] = true;
-        } else {
-          point[currency] = parseFloat(directRate.toFixed(4));
-          point[`${currency}_isInverted`] = false;
-        }
-      }
+      if (!Number.isFinite(directRate) || directRate <= 0) return;
+      const { rate, inverted } = orientExchangeRate(currency, baseCurrency, directRate);
+      if (!Number.isFinite(rate)) return;
+      point[currency] = rate;
+      point[`${currency}_isInverted`] = inverted;
     });
 
     return point;
-  });
+  }), [activeCurrencies, baseCurrency, filteredSnapshots]);
 
   const snapshotBreakdowns = useMemo(
     () => filteredSnapshots.map(snapshot => buildSnapshotBreakdown(snapshot, baseCurrency, 'chart')),

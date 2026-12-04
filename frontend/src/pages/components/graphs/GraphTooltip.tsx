@@ -55,16 +55,19 @@ type SimpleGraphTooltipProps = {
   label?: ReactNode;
   formatter?: (value: any, name: any, item: any) => ReactNode | [ReactNode, ReactNode];
   sortByValue?: boolean;
+  rowLimit?: { count: number; formatRemaining: (count: number) => ReactNode };
   style?: CSSProperties;
 };
 
-export function SimpleGraphTooltip({ active, payload, label, formatter, sortByValue = false, style }: SimpleGraphTooltipProps) {
+export function SimpleGraphTooltip({ active, payload, label, formatter, sortByValue = false, rowLimit, style }: SimpleGraphTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
 
   const entries = payload.filter(item => item?.value !== undefined && item?.value !== null);
   if (sortByValue) entries.sort((left, right) => Number(right.value || 0) - Number(left.value || 0));
 
-  const rows = entries.map((item, index) => {
+  const visibleEntries = rowLimit ? entries.slice(0, rowLimit.count) : entries;
+  const remaining = entries.length - visibleEntries.length;
+  const rows = visibleEntries.map((item, index) => {
     const formatted = formatter ? formatter(item.value, item.name, item) : item.value;
     const [value, rowLabel] = Array.isArray(formatted) ? formatted : [formatted, item.name];
     return {
@@ -76,5 +79,9 @@ export function SimpleGraphTooltip({ active, payload, label, formatter, sortByVa
     } satisfies GraphTooltipRow;
   });
 
-  return <GraphTooltip title={label} rows={rows} style={style} />;
+  return (
+    <GraphTooltip title={label} rows={rows} style={style}>
+      {rowLimit && remaining > 0 && <div className="graph-tooltip-note">{rowLimit.formatRemaining(remaining)}</div>}
+    </GraphTooltip>
+  );
 }

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   fetchLatestCurrencyRates,
+  getExchangeRateAxes,
   getFetchedCurrencyQuote,
   getFetchedCurrencyRate,
+  indexExchangeRates,
 } from '../src/lib/exchangeRates.ts';
 import { calculateTotals, convertAmount, convertHistoricalAmount, monthsBetween, normalizeRates, normalizeSnapshotRates } from '../src/lib/finance.ts';
 import type { ParsedSnapshot } from '../src/types.ts';
@@ -121,6 +123,49 @@ test('chooses a readable fetched quote and honors an existing quote direction', 
     { rate: 0.0125, direction: 'spend-per-buy' },
   );
   assert.equal(getFetchedCurrencyQuote({}, 'RUB'), null);
+});
+
+test('plots late-appearing high exchange rates on a separate axis from comparable smaller quotes', () => {
+  const points = [
+    { USD: 90, EUR: 100, UZS: 140, UZS_isInverted: true },
+    { USD: 83, EUR: 98, USDT: 83, UZS: 150, UZS_isInverted: true, BTC: 5_800_000 },
+    { USD: 79, EUR: 92, USDT: 79, UZS: 140, UZS_isInverted: true, BTC: 3_900_000 }
+  ];
+  assert.deepEqual(getExchangeRateAxes(points, ['BTC', 'USD', 'EUR', 'USDT', 'UZS']), {
+    BTC: 'right', USD: 'left', EUR: 'left', USDT: 'left', UZS: 'left'
+  });
+});
+
+test('uses the first available quote to choose the axis when rates have comparable magnitudes', () => {
+  const points = [
+    { USD: 90 },
+    { USD: 83, UZS: 150, UZS_isInverted: true }
+  ];
+  assert.deepEqual(getExchangeRateAxes(points, ['USD', 'UZS']), { USD: 'left', UZS: 'right' });
+});
+
+test('indexes each currency from its own first available quote in the selected period', () => {
+  const points = [
+    { month: '2026-09', USD: 80, BTC: 0 },
+    { month: '2026-10', USD: 100, BTC: 6_000_000 },
+    { month: '2026-11', BTC: 4_500_000 }
+  ];
+  const result = indexExchangeRates(points, ['USD', 'BTC']);
+  assert.deepEqual(result.map(({ USD, BTC }) => [USD, BTC]), [[100, undefined], [125, 100], [undefined, 75]]);
+  assert.equal(result[2].BTC_actualRate, 4_500_000);
+  assert.equal(points[1].USD, 100);
+  assert.equal(indexExchangeRates(points.slice(1), ['USD'])[0].USD, 100);
+});
+
+test('keeps the index and actual quote in the same direction across parity', () => {
+  const points = [
+    { month: '2026-10', USD: 2, USD_isInverted: true },
+    { month: '2026-11', USD: 1.25, USD_isInverted: false }
+  ];
+  const result = indexExchangeRates(points, ['USD']);
+  assert.deepEqual(result.map(({ USD }) => USD), [100, 40]);
+  assert.equal(result[1].USD_actualRate, 0.8);
+  assert.equal(result[1].USD_isInverted, true);
 });
 
 test('counts the calendar months a snapshot covers, including skipped ones', () => {

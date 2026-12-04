@@ -8,6 +8,7 @@ import {
   formatCompact,
   formatExchangeRate,
   formatFriendlyTime,
+  formatFullNumber,
   formatIncomeMultiple,
   formatMoney,
   formatNativeAmount,
@@ -21,6 +22,7 @@ import {
   getPercentDeltaColor
 } from '../../../lib/format';
 import type { TaggedCapitalReturnSummary as TagReturnStat } from '../../../lib/finance';
+import { getExchangeRateAxes, indexExchangeRates, type ExchangeRatePoint } from '../../../lib/exchangeRates';
 import { calculateSpendingCoverage, type IncomeMultipleIssue, type IncomeMultiplePoint, type MonthlySpending } from '../../../lib/netWorthIncome';
 import type { TransferRoute } from '../../../lib/cashFlow';
 import { createOrganizationColorLookup } from '../../../lib/organizationSettings';
@@ -95,7 +97,7 @@ type GraphsAnalyticsSectionsProps = {
   isEditingTransfer: boolean;
   onEditTransfer: (entry: FlowEntry) => void;
   currencyDistributionData: ChartDatum[];
-  currencyRatesData: ChartDatum[];
+  currencyRatesData: ExchangeRatePoint[];
   decompositionData: ChartDatum[];
   hiddenSeries: HiddenLegendSeries;
   netWorthData: ChartDatum[];
@@ -122,6 +124,10 @@ const SECTION_TITLE_STYLE = { color: 'var(--text-secondary)', fontSize: '13px', 
 const TAG_RETURN_ROW_HEIGHT = 40;
 const TAG_RETURN_GROUP_TITLE_HEIGHT = 22;
 const TAG_RETURN_LIST_MAX_HEIGHT = 208;
+const ORGANIZATION_TOOLTIP_ROW_LIMIT = {
+  count: 15,
+  formatRemaining: (count: number) => `+${count} more ${count === 1 ? 'organization' : 'organizations'}`
+};
 
 const SignedMoney = ({ value, suffix }: { value: number; suffix: string }) => (
   <span style={{ color: getMoneyDeltaColor(value) }}>{formatSignedMoney(value, suffix)}</span>
@@ -158,15 +164,16 @@ const normalizeStackData = (data: ChartDatum[], keys: string[]) => {
   });
 };
 
-const AllocationTooltip = ({ active, payload, label, allocationMode, baseCurrency }: any) => {
+const AllocationTooltip = ({ active, payload, label, allocationMode, baseCurrency, showCountries }: any) => {
   return (
     <SimpleGraphTooltip
       active={active}
       payload={payload?.filter((item: any) => Number(item.value || 0) !== 0)}
       label={label}
       sortByValue
+      rowLimit={showCountries ? undefined : ORGANIZATION_TOOLTIP_ROW_LIMIT}
       formatter={(value, name) => [allocationMode === 'percent' ? `${Number(value).toFixed(1)}%` : formatMoney(Number(value), baseCurrency), name]}
-      style={{ width: '280px', maxHeight: '260px' }}
+      style={{ width: '280px', maxHeight: showCountries ? '260px' : undefined }}
     />
   );
 };
@@ -634,6 +641,7 @@ export function GraphsAnalyticsSections({
 }: GraphsAnalyticsSectionsProps) {
   const [allocationMode, setAllocationMode] = useState<'percent' | 'value'>('value');
   const [allocationGroup, setAllocationGroup] = useState<'organizations' | 'countries'>('organizations');
+  const [exchangeRateMode, setExchangeRateMode] = useState<'rate' | 'index'>('rate');
   const [selectedTagReturn, setSelectedTagReturn] = useState<TagReturnStat | null>(null);
   const [showCapitalReturnMonths, setShowCapitalReturnMonths] = useState(false);
   const [expandedTagMonth, setExpandedTagMonth] = useState<string | null>(null);
@@ -696,6 +704,15 @@ export function GraphsAnalyticsSections({
   const groupedAllocationData = useMemo(() => {
     return allocationMode === 'percent' ? normalizeStackData(allocationTrendData, allocationKeys) : allocationTrendData;
   }, [allocationMode, allocationTrendData, allocationKeys]);
+
+  const showRateIndex = exchangeRateMode === 'index';
+  const exchangeRateData = useMemo(
+    () => showRateIndex ? indexExchangeRates(currencyRatesData, activeCurrencies) : currencyRatesData,
+    [activeCurrencies, currencyRatesData, showRateIndex]
+  );
+  const rateAxes = useMemo(() => getExchangeRateAxes(currencyRatesData, activeCurrencies), [activeCurrencies, currencyRatesData]);
+  const visibleRightRates = activeCurrencies.filter(currency => rateAxes[currency] === 'right' && !hiddenSeries.currencies[currency]);
+  const rightRateAxisColor = visibleRightRates.length === 1 ? getCurrencyColor(visibleRightRates[0]) : '#64748b';
 
   const organizationColors = useMemo(() => new Map(
     allOrganizations.map((account, index) => [account, chartColors[index % chartColors.length]])
@@ -1306,7 +1323,7 @@ export function GraphsAnalyticsSections({
                   tickFormatter={(value) => allocationMode === 'percent' ? `${value}%` : formatCompact(value)}
                   style={{ fontSize: '12px' }}
                 />
-                <Tooltip content={<AllocationTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} />} />
+                <Tooltip content={<AllocationTooltip allocationMode={allocationMode} baseCurrency={baseCurrency} showCountries={showCountries} />} />
                 <Legend onClick={(event) => handleLegendClickSmart(allocationGroup, event, allocationKeys)} wrapperStyle={LEGEND_STYLE} />
                 {allocationKeys.map((name, index) => {
                   const color = showCountries ? chartColors[index % chartColors.length] : getOrganizationColor(name);
@@ -1440,32 +1457,46 @@ export function GraphsAnalyticsSections({
       <CollapsibleSection
         icon={<LineChartIcon size={16} style={{ color: 'var(--accent)' }} />}
         title="Exchange Rates"
-        help={`Shows historical rates stored in each snapshot. Values are rendered against ${baseCurrency}; very low nominal rates may be inverted so the line remains readable.`}
-        contentStyle={{ height: '350px', padding: '20px' }}
+        help={`Rate shows historical quotes against ${baseCurrency}, with separate axes for very different scales. Index compares each currency to its first available quote in the selected period (100). Hover in Index mode to see the actual rate and percentage change.`}
+        contentStyle={{ padding: '20px' }}
       >
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={currencyRatesData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
+          <div className="flex justify-end mb-2" role="group" aria-label="Exchange rate scale">
+            <SegmentedControl
+              compact
+              value={exchangeRateMode}
+              onChange={setExchangeRateMode}
+              options={[{ value: 'rate', label: 'Rate' }, { value: 'index', label: 'Index' }]}
+            />
+          </div>
+          <ResponsiveContainer width="100%" height={310}>
+            <LineChart data={exchangeRateData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
               <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="left" stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="right" orientation="right" stroke="#64748b" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <YAxis yAxisId="left" domain={showRateIndex ? ['auto', 'auto'] : undefined} stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              {showRateIndex ? (
+                <ReferenceLine yAxisId="left" y={100} stroke="#64748b" strokeDasharray="4 4" />
+              ) : (
+                <YAxis yAxisId="right" orientation="right" hide={visibleRightRates.length === 0} stroke={rightRateAxisColor} tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              )}
               <Tooltip
                 content={<SimpleGraphTooltip formatter={(value, name, item) => {
                   const isInverted = item.payload[`${name}_isInverted`];
-                  const num = formatExchangeRate(Number(value));
-                  return [isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`, name];
+                  const rate = Number(showRateIndex ? item.payload[`${name}_actualRate`] : value);
+                  const num = showRateIndex && rate < 1 ? formatFullNumber(rate, 8) : formatExchangeRate(rate);
+                  const quote = isInverted ? `${num} per ${baseCurrency}` : `${num} ${baseCurrency}`;
+                  if (!showRateIndex) return [quote, name];
+
+                  const change = Number(value) - 100;
+                  return [
+                    <>{quote} (<span style={{ color: getPercentDeltaColor(change) }}>{formatPercent(change)}</span>)</>,
+                    name
+                  ];
                 }} />}
               />
               <Legend onClick={(event) => handleLegendClickSmart('currencies', event, activeCurrencies)} wrapperStyle={LEGEND_STYLE} />
-              {activeCurrencies.map(currency => {
-                const samplePoint = currencyRatesData[0];
-                const isHighNominal = samplePoint && samplePoint[`${currency}_isInverted`] === true;
-                const yAxisId = isHighNominal ? 'right' : 'left';
-
-                return (
-                  <Line key={currency} yAxisId={yAxisId} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
-                );
-              })}
+              {activeCurrencies.map(currency => (
+                <Line key={currency} yAxisId={showRateIndex ? 'left' : rateAxes[currency]} type="monotone" dataKey={currency} stroke={getCurrencyColor(currency)} strokeWidth={2} dot={{ r: 3 }} hide={hiddenSeries.currencies[currency]} />
+              ))}
             </LineChart>
           </ResponsiveContainer>
       </CollapsibleSection>

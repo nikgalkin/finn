@@ -8,6 +8,7 @@ import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { useVisualPreferences } from '../hooks/useVisualPreferences';
+import { DashboardCurrencyBreakdown } from './components/DashboardCurrencyBreakdown';
 import { DashboardNetWorthPanel } from './components/DashboardNetWorthPanel';
 import type { NetWorthDelta } from './components/DashboardNetWorthPanel';
 import { SnapshotDiffModal } from './components/SnapshotDiffModal';
@@ -20,7 +21,7 @@ import { allocationColor } from '../lib/chartColors';
 import { createOrganizationColorLookup } from '../lib/organizationSettings';
 import { isTextInputTarget } from '../lib/hotkeys';
 import { useHistoryEntryState } from '../lib/historyEntryState';
-import { formatCompact, formatNumber, formatPercent, formatSigned, getDeltaColor, getMoneyDeltaColor } from '../lib/format';
+import { formatCompact, formatDashboardBalance, formatPercent, formatSigned, getDeltaColor, getMoneyDeltaColor } from '../lib/format';
 import {
   calculateCurrencyTotals,
   calculateFlowDecomposition,
@@ -60,7 +61,7 @@ const CustomTooltip = ({ active, payload, label, baseCurrency, secondaryCurrency
     return [{
       key: series.name,
       label: `Total ${series.currency}`,
-      value: Number(item.value || 0).toLocaleString('en-US'),
+      value: formatDashboardBalance(Number(item.value || 0)),
       color: series.color,
       markerColor: series.color
     }];
@@ -159,8 +160,8 @@ export default function Dashboard() {
       const totals = calculateTotals(s, baseCurrency, secondaryCurrency);
       return {
         name: s.month,
-        BASE: Math.round(totals.totalBase),
-        SECONDARY: Math.round(totals.totalSecondary),
+        BASE: totals.totalBase,
+        SECONDARY: totals.totalSecondary,
         hasComment: hasAnyComments(s)
       };
     });
@@ -543,12 +544,12 @@ export default function Dashboard() {
                   </div>
                   <div className="dashboard-year-totals">
                     <div>
-                      <b>{formatNumber(yearLatestTotals.totalBase)} <small>{baseCurrency}</small></b>
+                      <b>{formatDashboardBalance(yearLatestTotals.totalBase)} <small>{baseCurrency}</small></b>
                       {renderDiff(yearLatestTotals.totalBase, prevYearTotals?.totalBase)}
                     </div>
                     {secondaryCurrency && secondaryCurrency !== baseCurrency && (
                       <div>
-                        <b>{formatNumber(yearLatestTotals.totalSecondary)} <small>{secondaryCurrency}</small></b>
+                        <b>{formatDashboardBalance(yearLatestTotals.totalSecondary)} <small>{secondaryCurrency}</small></b>
                         {renderDiff(yearLatestTotals.totalSecondary, prevYearTotals?.totalSecondary)}
                       </div>
                     )}
@@ -570,50 +571,10 @@ export default function Dashboard() {
                     <tbody>
                       {yearSnaps.map(s => {
                         const totals = calculateTotals(s, baseCurrency, secondaryCurrency);
-                        const currencyTotals = calculateCurrencyTotals(s);
                         const globalIndex = reversedSnapshots.findIndex(snap => snap.month === s.month);
                         const prevSnapshot = reversedSnapshots[globalIndex + 1];
                         const prevTotals = prevSnapshot ? calculateTotals(prevSnapshot, baseCurrency, secondaryCurrency) : undefined;
-                        const prevCurrencyTotals = prevSnapshot ? calculateCurrencyTotals(prevSnapshot) : {};
-                        const allMergedCurrencies = Array.from(new Set([...Object.keys(currencyTotals), ...Object.keys(prevCurrencyTotals)]));
-                        const changedCurrencies: { curr: string, amt: number, diff: number }[] = [];
-                        const unchangedCurrencies: { curr: string, amt: number, diff: number }[] = [];
                         const { organicDelta: organicBase, fxImpactDelta: fxImpactBase } = calculateFlowDecomposition(s, prevSnapshot || null, baseCurrency);
-
-                        allMergedCurrencies.forEach(curr => {
-                          const currentAmt = currencyTotals[curr] || 0;
-                          const prevAmt = prevCurrencyTotals[curr] || 0;
-                          const diff = prevSnapshot ? currentAmt - prevAmt : 0;
-
-                          if (Math.abs(diff) >= 1) changedCurrencies.push({ curr, amt: currentAmt, diff });
-                          else if (currentAmt > 0) unchangedCurrencies.push({ curr, amt: currentAmt, diff });
-                        });
-                        changedCurrencies.sort((a, b) => a.curr.localeCompare(b.curr));
-                        unchangedCurrencies.sort((a, b) => a.curr.localeCompare(b.curr));
-
-                        const renderCurrencyRow = ({ curr, amt, diff }: { curr: string, amt: number, diff: number }) => {
-                          const amtInBase = convertAmount(amt, curr, baseCurrency, s.data.rates);
-                          const percentOfTotal = totals.totalBase > 0 ? (amtInBase / totals.totalBase) * 100 : 0;
-                          const prevAmt = (prevCurrencyTotals[curr] || 0);
-                          const diffPercent = prevAmt > 0 ? (diff / prevAmt) * 100 : 0;
-
-                          return (
-                            <div key={curr} className="dashboard-currency-breakdown-row">
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)', fontWeight: 600, letterSpacing: '0.05em' }}>{curr}</span>
-                                <span style={{ fontSize: '0.75em', color: 'rgba(255,255,255,0.4)', background: 'rgba(255,255,255,0.03)', padding: '1px 4px', borderRadius: '4px' }}>{percentOfTotal.toFixed(1)}%</span>
-                              </div>
-                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                                <span style={{ fontSize: '0.95em', fontWeight: 500, color: amt === 0 ? 'var(--text-secondary)' : 'inherit' }}>{formatNumber(amt)}</span>
-                                {Math.abs(diff) >= 1 && (
-                                  <span style={{ fontSize: '0.75em', color: getDeltaColor(diff), fontWeight: 500, marginTop: '1px' }}>
-                                    {formatSigned(diff)}{prevAmt > 0 && ` (${formatPercent(diffPercent, 1)})`}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        };
 
                         return (
                           <tr key={s.month}>
@@ -626,7 +587,7 @@ export default function Dashboard() {
                               </div>
                             </td>
                             <td style={{ verticalAlign: 'top', paddingTop: '16px' }}>
-                              <div style={{ fontWeight: 500 }}>{formatNumber(totals.totalBase)}</div>
+                              <div style={{ fontWeight: 500 }}>{formatDashboardBalance(totals.totalBase)}</div>
                               {renderDiff(totals.totalBase, prevTotals?.totalBase)}
 
                               {prevSnapshot && (Math.abs(organicBase) > 1 || Math.abs(fxImpactBase) > 1) && (
@@ -648,20 +609,12 @@ export default function Dashboard() {
                             </td>
                             {secondaryCurrency && secondaryCurrency !== baseCurrency && (
                               <td style={{ verticalAlign: 'top', paddingTop: '16px' }}>
-                                <div style={{ fontWeight: 500 }}>{formatNumber(totals.totalSecondary)}</div>
+                                <div style={{ fontWeight: 500 }}>{formatDashboardBalance(totals.totalSecondary)}</div>
                                 {renderDiff(totals.totalSecondary, prevTotals?.totalSecondary)}
                               </td>
                             )}
                             <td style={{ verticalAlign: 'top', paddingTop: '12px', paddingBottom: '16px', minWidth: '180px' }}>
-                              <div className="dashboard-currency-breakdown">
-                                {changedCurrencies.map(renderCurrencyRow)}
-                                {unchangedCurrencies.length > 0 && (
-                                  <details style={{ cursor: 'pointer', marginTop: changedCurrencies.length > 0 ? '8px' : '0' }}>
-                                    <summary style={{ fontSize: '0.85em', color: '#6366f1', fontWeight: 500, userSelect: 'none', listStyle: 'none' }}>{changedCurrencies.length > 0 ? 'View unchanged' : 'View Breakdown'}</summary>
-                                    <div className="dashboard-currency-breakdown" style={{ marginTop: '12px' }}>{unchangedCurrencies.map(renderCurrencyRow)}</div>
-                                  </details>
-                                )}
-                              </div>
+                              <DashboardCurrencyBreakdown snapshot={s} previous={prevSnapshot} baseCurrency={baseCurrency} totalBase={totals.totalBase} />
                             </td>
                             <td className="text-right align-top" style={{ paddingTop: '16px' }}>
                               <div className="flex justify-end gap-2">

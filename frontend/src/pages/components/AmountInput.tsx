@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type MouseEvent } from 'react';
 import { adjacentFieldIndex } from '../../lib/fieldNavigation';
-import { formatFullNumber, formatTrimmedNumber } from '../../lib/format';
+import { formatAmountInputNumber, formatFullNumber } from '../../lib/format';
 import { normalizeNumberExpressionInput, parseNumberExpression, substituteExpressionBase } from '../../lib/numberExpression';
 
 type AmountInputProps = {
@@ -50,13 +50,13 @@ const formatAmount = (amount: number | string, maximumFractionDigits: number): s
   if (amount === 0) return '';
   const numericAmount = typeof amount === 'number' ? amount : Number(amount);
   if (!Number.isFinite(numericAmount)) return String(amount);
-  return formatTrimmedNumber(numericAmount, maximumFractionDigits).replace(/,/g, ' ');
+  return formatAmountInputNumber(numericAmount, maximumFractionDigits).replace(/,/g, ' ');
 };
 
 const editingAmount = (amount: number | string, maximumFractionDigits: number) => {
   if (amount === 0) return '';
   if (typeof amount === 'string') return amount;
-  return formatTrimmedNumber(amount, maximumFractionDigits).replace(/,/g, '');
+  return formatAmountInputNumber(amount, maximumFractionDigits).replace(/,/g, '');
 };
 
 const exactAmount = (amount: number, maximumFractionDigits: number) => (
