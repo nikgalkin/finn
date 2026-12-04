@@ -1129,7 +1129,10 @@ a { color: var(--accent); text-decoration: none; }
 
 .dashboard-history-body { overflow-x: auto; padding: 0 18px 18px; border-top: 1px solid var(--glass-border); }
 
-.dashboard-history-table { min-width: 760px }
+.dashboard-history-table {
+  --dashboard-snapshot-actions-height: 34px;
+  min-width: 760px;
+}
 
 .dashboard-history-table th {
   padding-top: 9px;
@@ -1142,10 +1145,36 @@ a { color: var(--accent); text-decoration: none; }
 
 .dashboard-history-table tbody tr:last-child td { border-bottom: 0; }
 
-.dashboard-currency-breakdown { display: flex; flex-direction: column; gap: 8px; }
+.dashboard-history-table .dashboard-snapshot-actions-cell { text-align: center; }
+
+.dashboard-history-table td.dashboard-snapshot-actions-cell {
+  padding-top: max(0px, calc(var(--dashboard-breakdown-center, 26px) - var(--dashboard-snapshot-actions-height) / 2));
+  vertical-align: top;
+}
+
+.dashboard-history-table .dashboard-currency-breakdown-cell {
+  min-width: 180px;
+  padding-bottom: 16px;
+  vertical-align: top;
+}
+
+.dashboard-history-table .dashboard-currency-breakdown-cell.is-expandable {
+  padding-bottom: 8px;
+  cursor: pointer;
+}
+
+.dashboard-currency-breakdown {
+  display: flex;
+  contain: inline-size;
+  flex-direction: column;
+  gap: 8px;
+  cursor: text;
+  user-select: text;
+}
 
 .dashboard-currency-breakdown-row {
   display: flex;
+  column-gap: 6px;
   padding-bottom: 4px;
   align-items: center;
   justify-content: space-between;
@@ -1153,6 +1182,8 @@ a { color: var(--accent); text-decoration: none; }
 }
 
 .dashboard-currency-breakdown > .dashboard-currency-breakdown-row:last-child { padding-bottom: 0; border-bottom: 0; }
+
+.dashboard-currency-breakdown-row > :last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
 
 @media (max-width: 960px) {
   .dashboard-overview-grid { grid-template-columns: 1fr; }
@@ -1255,6 +1286,36 @@ main > .page-loader { animation: none; }
 .btn-danger { color: var(--danger); border-color: rgba(var(--danger-rgb), 0.3); }
 
 .btn-danger:hover { background: rgba(var(--danger-rgb), 0.1); }
+
+.dashboard-snapshot-actions {
+  display: grid;
+  inline-size: 118px;
+  block-size: var(--dashboard-snapshot-actions-height);
+  margin-inline: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--glass-bg);
+}
+
+.dashboard-snapshot-actions > .btn {
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.dashboard-snapshot-actions > .btn + .btn { border-inline-start: 1px solid var(--glass-border); }
+
+.dashboard-snapshot-actions > .btn:not(.btn-primary) { background: transparent; }
+
+.dashboard-snapshot-actions > .btn:not(.btn-primary, .btn-danger):hover { background: rgba(var(--muted-rgb), 0.12); }
+
+.dashboard-snapshot-actions > .btn-danger:hover { background: rgba(var(--danger-rgb), 0.16); }
+
+.dashboard-snapshot-actions > .btn:focus-visible { outline: 1px solid var(--brand-solid); outline-offset: -2px; }
 
 .segmented-control {
   display: flex;
@@ -3528,7 +3589,8 @@ main > .page-loader { animation: none; }
   transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
-.scroll-for-more:hover { color: var(--text-primary); border-color: rgba(var(--muted-rgb), 0.12); background: rgba(var(--muted-rgb), 0.055); }
+.scroll-for-more:hover,
+.dashboard-currency-breakdown-cell:hover .dashboard-currency-breakdown-toggle { color: var(--text-primary); border-color: rgba(var(--muted-rgb), 0.12); background: rgba(var(--muted-rgb), 0.055); }
 
 .scroll-for-more:focus-visible { box-shadow: 0 0 0 1px rgba(var(--brand-rgb), 0.55); }
 
@@ -3541,6 +3603,8 @@ main > .page-loader { animation: none; }
 .scroll-for-more.is-horizontal { width: 100%; min-height: 20px; margin-top: 5px; }
 
 .scroll-for-more.is-horizontal.is-compact { min-height: 19px; margin-top: 0; font-weight: 700; }
+
+.scroll-for-more.is-horizontal.dashboard-currency-breakdown-toggle { margin-top: 5px; }
 
 .scroll-for-more.is-vertical {
   width: 28px;

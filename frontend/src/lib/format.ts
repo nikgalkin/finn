@@ -15,6 +15,15 @@ export const getPercentDeltaColor = (value: number) => getDeltaColor(normalizeDi
 
 export const formatNumber = (value: number) => Math.round(normalizeDisplayNumber(value, 0.5)).toLocaleString('en-US');
 
+const dashboardFractionFormat = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 5,
+  maximumFractionDigits: 5
+});
+
+export const formatDashboardBalance = (value: number) => (
+  value !== 0 && value < 1 ? dashboardFractionFormat.format(value) : formatNumber(value)
+);
+
 export const formatMoney = (value: number, suffix: string) => `${formatNumber(value)} ${suffix}`;
 
 export const formatIncomeMultiple = (value: number) => `${new Intl.NumberFormat('en-US', {
@@ -25,6 +34,18 @@ export const formatIncomeMultiple = (value: number) => `${new Intl.NumberFormat(
 export const formatSigned = (value: number) => {
   const normalized = normalizeDisplayNumber(value, 0.5);
   return `${normalized > 0 ? '+' : ''}${formatNumber(normalized)}`;
+};
+
+export const formatDashboardCurrencyDelta = (value: number, currency: string): string | null => {
+  if (currency.toUpperCase() !== 'BTC') return Math.abs(value) >= 1 ? formatSigned(value) : null;
+
+  // Round to satoshis first so adding balances can't create phantom deltas.
+  const delta = Number(value.toFixed(8));
+  if (delta === 0) return null;
+
+  const sign = delta > 0 ? '+' : '-';
+  const magnitude = Math.abs(delta);
+  return `${sign}${magnitude < 0.000005 ? '<0.00001' : dashboardFractionFormat.format(magnitude)}`;
 };
 
 export const formatSignedMoney = (value: number, suffix: string) => `${formatSigned(value)} ${suffix}`;
@@ -74,6 +95,12 @@ export const formatTrimmedNumber = (value: number, maximumFractionDigits: number
 
 export const formatFullNumber = (value: number, maximumFractionDigits: number) => (
   numberFormat(maximumFractionDigits, false).format(value)
+);
+
+export const formatAmountInputNumber = (value: number, maximumFractionDigits: number) => (
+  Math.abs(value) < 1
+    ? formatFullNumber(value, maximumFractionDigits)
+    : formatTrimmedNumber(value, maximumFractionDigits)
 );
 
 export const formatFlowNumber = (value: number) => {

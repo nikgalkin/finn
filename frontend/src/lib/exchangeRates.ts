@@ -80,3 +80,66 @@ export const getFetchedCurrencyQuote = (
     rate: direction === 'spend-per-buy' ? spendPerBuy : buyPerSpend,
   };
 };
+
+type ExchangeRateAxis = 'left' | 'right';
+
+export type ExchangeRatePoint = {
+  month: string;
+  [key: string]: string | number | boolean | undefined;
+};
+
+const isPositiveRate = (value: unknown): value is number => (
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+);
+
+export function getExchangeRateAxes(points: readonly Record<string, unknown>[], currencies: readonly string[]) {
+  const series = currencies.map(currency => {
+    let peak = 0;
+    let defaultAxis: ExchangeRateAxis = 'left';
+    for (const point of points) {
+      const rate = point[currency];
+      if (!isPositiveRate(rate)) continue;
+      if (peak === 0 && point[`${currency}_isInverted`] === true) defaultAxis = 'right';
+      peak = Math.max(peak, rate);
+    }
+    return { currency, peak, defaultAxis };
+  });
+
+  const peaks = series.map(({ peak }) => peak).filter(peak => peak > 0).sort((a, b) => a - b);
+  let largestGap = 10;
+  let upperScaleStart: number | undefined;
+  for (let index = 1; index < peaks.length; index++) {
+    const gap = peaks[index] / peaks[index - 1];
+    if (gap < largestGap) continue;
+    largestGap = gap;
+    upperScaleStart = peaks[index];
+  }
+
+  return Object.fromEntries(series.map(({ currency, peak, defaultAxis }): [string, ExchangeRateAxis] => [
+    currency,
+    upperScaleStart === undefined ? defaultAxis : peak < upperScaleStart ? 'left' : 'right'
+  ]));
+}
+
+export function indexExchangeRates(points: readonly ExchangeRatePoint[], currencies: readonly string[]): ExchangeRatePoint[] {
+  const baselines = new Map<string, { rate: number; inverted: boolean }>();
+
+  return points.map(point => {
+    const indexed: ExchangeRatePoint = { month: point.month };
+    for (const currency of currencies) {
+      const rate = point[currency];
+      if (!isPositiveRate(rate)) continue;
+
+      const inverted = point[`${currency}_isInverted`] === true;
+      const baseline = baselines.get(currency) ?? { rate, inverted };
+      baselines.set(currency, baseline);
+
+      // Keep the baseline quote direction even when a later rate crosses parity.
+      const actualRate = inverted === baseline.inverted ? rate : 1 / rate;
+      indexed[currency] = (actualRate / baseline.rate) * 100;
+      indexed[`${currency}_actualRate`] = actualRate;
+      indexed[`${currency}_isInverted`] = baseline.inverted;
+    }
+    return indexed;
+  });
+}

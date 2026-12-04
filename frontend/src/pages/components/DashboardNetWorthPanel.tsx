@@ -3,7 +3,7 @@ import type { NetWorthCardChoice, NetWorthStripChoice } from '../../lib/visualPr
 import { allocationColor } from '../../lib/chartColors';
 import { QuickHoverTooltip } from './QuickHoverTooltip';
 import { ScrollForMore } from './ScrollForMore';
-import { formatCompact, formatExchangeRate, formatNumber, formatPercent, formatSigned, getDeltaColor } from '../../lib/format';
+import { formatCompact, formatDashboardBalance, formatExchangeRate, formatNumber, formatPercent, formatSigned, getDeltaColor } from '../../lib/format';
 
 export type NetWorthDelta = {
   amount: number;
@@ -140,7 +140,7 @@ function ClassicVariant({ data }: { data: NetWorthPanelData }) {
 function MoneyAmount({ value, className, tooltip }: { value: number; className: string; tooltip: string }) {
   return (
     <QuickHoverTooltip text={tooltip} className="dashboard-net-worth-money-anchor" placement="pointer">
-      <span className={className}>{formatCompact(value)}</span>
+      <span className={className}>{value < 1 ? formatDashboardBalance(value) : formatCompact(value)}</span>
     </QuickHoverTooltip>
   );
 }
@@ -149,12 +149,12 @@ function MoneyStack({ data, inline = false }: { data: NetWorthPanelData; inline?
   if (!inline) {
     return (
       <div className="dashboard-net-worth-money">
-        <span className="dashboard-net-worth-money-amount">{formatNumber(data.totalBase)}</span>
+        <span className="dashboard-net-worth-money-amount">{formatDashboardBalance(data.totalBase)}</span>
         <small>{data.baseCurrency}</small>
         {data.secondaryCurrency && (
           <>
             <span className="dashboard-net-worth-money-amount is-secondary">
-              <span className="dashboard-net-worth-money-approx">≈</span>{formatNumber(data.totalSecondary)}
+              <span className="dashboard-net-worth-money-approx">≈</span>{formatDashboardBalance(data.totalSecondary)}
             </span>
             <small className="is-secondary">{data.secondaryCurrency}</small>
           </>
@@ -169,7 +169,7 @@ function MoneyStack({ data, inline = false }: { data: NetWorthPanelData; inline?
         <MoneyAmount
           value={data.totalBase}
           className="dashboard-net-worth-money-amount"
-          tooltip={`Base currency\n${formatNumber(data.totalBase)} ${data.baseCurrency}`}
+          tooltip={`Base currency\n${formatDashboardBalance(data.totalBase)} ${data.baseCurrency}`}
         />
         <small>{data.baseCurrency}</small>
       </span>
@@ -179,7 +179,7 @@ function MoneyStack({ data, inline = false }: { data: NetWorthPanelData; inline?
           <MoneyAmount
             value={data.totalSecondary}
             className="dashboard-net-worth-money-amount is-secondary"
-            tooltip={`Secondary currency\n${formatNumber(data.totalSecondary)} ${data.secondaryCurrency}`}
+            tooltip={`Secondary currency\n${formatDashboardBalance(data.totalSecondary)} ${data.secondaryCurrency}`}
           />
           <small className="is-secondary">{data.secondaryCurrency}</small>
         </span>
@@ -315,9 +315,9 @@ function FlowStrip({ data }: { data: NetWorthPanelData }) {
         ))}
       </div>
       <div className="dashboard-net-worth-strip-caption">
-        <span>{previousMonth} · {formatNumber(previousTotal)}</span>
+        <span>{previousMonth} · {formatDashboardBalance(previousTotal)}</span>
         <span className="dashboard-net-worth-strip-caption-end">
-          {data.month} · <strong>{formatNumber(data.totalBase)}</strong>
+          {data.month} · <strong>{formatDashboardBalance(data.totalBase)}</strong>
         </span>
       </div>
     </div>

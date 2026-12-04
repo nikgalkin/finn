@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatAllocationPercent, formatCompactFlowAmount, formatFlowNumber, formatFullFlowAmount, formatFullNumber, formatTrimmedNumber } from '../src/lib/format.ts';
+import { formatAllocationPercent, formatAmountInputNumber, formatCompactFlowAmount, formatDashboardBalance, formatDashboardCurrencyDelta, formatFlowNumber, formatFullFlowAmount, formatFullNumber, formatTrimmedNumber } from '../src/lib/format.ts';
+
+test('keeps five decimal places for negative and subunit dashboard balances', () => {
+  assert.equal(formatDashboardBalance(0.000126), '0.00013');
+  assert.equal(formatDashboardBalance(0.02), '0.02000');
+  assert.equal(formatDashboardBalance(-0.02), '-0.02000');
+  assert.equal(formatDashboardBalance(-1234.5), '-1,234.50000');
+  assert.equal(formatDashboardBalance(0), '0');
+  assert.equal(formatDashboardBalance(1), '1');
+  assert.equal(formatDashboardBalance(1234.5), '1,235');
+});
+
+test('shows signed BTC changes to five decimal places and keeps the usual cutoff for other currencies', () => {
+  assert.equal(formatDashboardCurrencyDelta(0.001234, 'BTC'), '+0.00123');
+  assert.equal(formatDashboardCurrencyDelta(-0.02, 'BTC'), '-0.02000');
+  assert.equal(formatDashboardCurrencyDelta(0.000005, 'BTC'), '+0.00001');
+  assert.equal(formatDashboardCurrencyDelta(-0.00000001, 'BTC'), '-<0.00001');
+  assert.equal(formatDashboardCurrencyDelta(0, 'BTC'), null);
+  assert.equal(formatDashboardCurrencyDelta(0.1 + 0.2 - 0.3, 'BTC'), null);
+  assert.equal(formatDashboardCurrencyDelta(0.2, 'USD'), null);
+  assert.equal(formatDashboardCurrencyDelta(-2, 'USD'), '-2');
+});
 
 test('shows 100% only for a completely full allocation segment', () => {
   assert.equal(formatAllocationPercent(100), '100%');
@@ -45,6 +66,15 @@ test('never shows more decimals than the field allows', () => {
   assert.equal(formatTrimmedNumber(0.00012345, 2), '0');
   assert.equal(formatTrimmedNumber(0.00012345, 4), '0.0001');
   assert.equal(formatTrimmedNumber(71.3988, 8), '71.39');
+});
+
+test('shows the available precision in amount inputs below one unit', () => {
+  assert.equal(formatAmountInputNumber(0.00012345, 8), '0.00012345');
+  assert.equal(formatAmountInputNumber(-0.00012345, 8), '-0.00012345');
+  assert.equal(formatAmountInputNumber(0.12345678, 8), '0.12345678');
+  assert.equal(formatAmountInputNumber(0.5, 8), '0.5');
+  assert.equal(formatAmountInputNumber(0.12345678, 2), '0.12');
+  assert.equal(formatAmountInputNumber(1234.5678, 8), '1,234.56');
 });
 
 test('keeps the untrimmed value available for tooltips', () => {
