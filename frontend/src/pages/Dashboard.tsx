@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { TrendingUp, Edit, Copy, Trash2, Calendar, MessageSquare, ArrowLeftRight, Clock, Plus } from 'lucide-react';
 import { AreaChart, Area, Line, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { API_URL } from '../types';
-import type { ParsedSnapshot } from '../types';
 import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useFlowEntries } from '../hooks/useFlowEntries';
@@ -83,6 +82,22 @@ export default function Dashboard() {
   const baseCurrency = settings.baseCurrency || 'RUB';
   const { snapshots, setSnapshots, loading } = useSnapshots({ sort: 'asc', baseCurrency });
   const secondaryCurrency = settings.secondaryCurrency ?? 'USD';
+  const { snapshotSummaries, summariesByMonth } = useMemo(() => {
+    const summaries = snapshots.map((snapshot, index) => {
+      const previousSnapshot = index > 0 ? snapshots[index - 1] : undefined;
+      return {
+        snapshot,
+        previousSnapshot,
+        totals: calculateTotals(snapshot, baseCurrency, secondaryCurrency),
+        flow: previousSnapshot ? calculateFlowDecomposition(snapshot, previousSnapshot, baseCurrency) : null,
+        hasComments: hasAnyComments(snapshot)
+      };
+    });
+    return { snapshotSummaries: summaries, summariesByMonth: new Map(summaries.map(summary => [summary.snapshot.month, summary])) };
+  }, [snapshots, baseCurrency, secondaryCurrency]);
+  const latestSummary = snapshotSummaries.at(-1);
+  const previousSummary = snapshotSummaries.at(-2);
+  const latestSnapshot = latestSummary?.snapshot ?? null;
 
   const [dashboardView, setDashboardView, persistDashboardView] = useHistoryEntryState(
     'dashboard',
@@ -90,19 +105,18 @@ export default function Dashboard() {
   );
   const dashboardModal = dashboardView.modal;
   const activeViewNotes = dashboardModal?.type === 'notes'
-    ? snapshots.find(snapshot => snapshot.month === dashboardModal.month) || null
+    ? summariesByMonth.get(dashboardModal.month)?.snapshot ?? null
     : null;
   const diffModalData = dashboardModal?.type === 'diff'
     ? {
-        current: snapshots.find(snapshot => snapshot.month === dashboardModal.currentMonth) || null,
-        previous: snapshots.find(snapshot => snapshot.month === dashboardModal.previousMonth) || null
+        current: summariesByMonth.get(dashboardModal.currentMonth)?.snapshot ?? null,
+        previous: summariesByMonth.get(dashboardModal.previousMonth)?.snapshot ?? null
       }
     : null;
   const onlyChanges = dashboardView.onlyChanges;
   const { entries: flowEntries } = useFlowEntries(Boolean(settings.cashFlow?.enabled && diffModalData));
 
   const navigate = useNavigate();
-  const latestSnapshot = useMemo(() => snapshots.length > 0 ? snapshots[snapshots.length - 1] : null, [snapshots]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -155,18 +169,12 @@ export default function Dashboard() {
     }
   };
 
-  const chartData = useMemo(() => {
-    const points = snapshots.map(s => {
-      const totals = calculateTotals(s, baseCurrency, secondaryCurrency);
-      return {
-        name: s.month,
-        BASE: totals.totalBase,
-        SECONDARY: totals.totalSecondary,
-        hasComment: hasAnyComments(s)
-      };
-    });
-    return points;
-  }, [snapshots, baseCurrency, secondaryCurrency]);
+  const chartData = useMemo(() => snapshotSummaries.map(({ snapshot, totals, hasComments }) => ({
+    name: snapshot.month,
+    BASE: totals.totalBase,
+    SECONDARY: totals.totalSecondary,
+    hasComment: hasComments
+  })), [snapshotSummaries]);
 
   const CommentDot = (props: any) => {
     const { cx, cy, index, payload } = props;
@@ -218,11 +226,10 @@ export default function Dashboard() {
   const handleChartClick = (state: any) => {
     if (state && state.activeLabel) {
       const clickedMonth = state.activeLabel;
-      const snapshot = snapshots.find(s => s.month === clickedMonth);
-      if (snapshot && hasAnyComments(snapshot)) {
+      if (summariesByMonth.get(clickedMonth)?.hasComments) {
         setDashboardView(previous => ({
           ...previous,
-          modal: { type: 'notes', month: snapshot.month }
+          modal: { type: 'notes', month: clickedMonth }
         }));
       }
     }
@@ -230,28 +237,11 @@ export default function Dashboard() {
 
   const showsNetWorthOverview = netWorthCard === 'split';
 
-  const latestTotals = useMemo(
-    () => latestSnapshot ? calculateTotals(latestSnapshot, baseCurrency, secondaryCurrency) : { totalBase: 0, totalSecondary: 0 },
-    [latestSnapshot, baseCurrency, secondaryCurrency]
-  );
+  const latestTotals = latestSummary?.totals ?? { totalBase: 0, totalSecondary: 0 };
   const latestYearAgoMonth = latestSnapshot
     ? `${Number(latestSnapshot.month.slice(0, 4)) - 1}${latestSnapshot.month.slice(4)}`
     : null;
-  const latestYearAgoSnapshot = latestYearAgoMonth
-    ? snapshots.find(snapshot => snapshot.month === latestYearAgoMonth) || null
-    : null;
-  const latestYearAgoTotals = useMemo(
-    () => latestYearAgoSnapshot
-      ? calculateTotals(latestYearAgoSnapshot, baseCurrency, secondaryCurrency)
-      : null,
-    [baseCurrency, latestYearAgoSnapshot, secondaryCurrency]
-  );
-  const previousTotals = useMemo(
-    () => snapshots.length > 1
-      ? calculateTotals(snapshots[snapshots.length - 2], baseCurrency, secondaryCurrency)
-      : null,
-    [snapshots, baseCurrency, secondaryCurrency]
-  );
+  const latestYearAgoTotals = latestYearAgoMonth ? summariesByMonth.get(latestYearAgoMonth)?.totals : undefined;
 
   const toDelta = (previousBase: number | undefined): NetWorthDelta | null => {
     if (previousBase === undefined) return null;
@@ -260,7 +250,7 @@ export default function Dashboard() {
   };
 
   const hasSecondaryCurrency = Boolean(secondaryCurrency && secondaryCurrency !== baseCurrency);
-  const monthDelta = toDelta(previousTotals?.totalBase);
+  const monthDelta = toDelta(previousSummary?.totals.totalBase);
   const yearDelta = toDelta(latestYearAgoTotals?.totalBase);
   const secondaryRate = hasSecondaryCurrency && latestSnapshot
     ? convertAmount(1, secondaryCurrency, baseCurrency, latestSnapshot.data.rates)
@@ -288,17 +278,12 @@ export default function Dashboard() {
       .sort((a, b) => b.value - a.value);
   }, [latestSnapshot, baseCurrency]);
 
-  const netWorthFlow = useMemo(() => {
-    if (!latestSnapshot || snapshots.length < 2) return null;
-    const previous = snapshots[snapshots.length - 2];
-    const { organicDelta, fxImpactDelta } = calculateFlowDecomposition(latestSnapshot, previous, baseCurrency);
-    return {
-      previousMonth: previous.month,
-      previousTotal: calculateTotals(previous, baseCurrency, secondaryCurrency).totalBase,
-      deposits: organicDelta,
-      fxImpact: fxImpactDelta
-    };
-  }, [latestSnapshot, snapshots, baseCurrency, secondaryCurrency]);
+  const netWorthFlow = latestSummary?.flow && previousSummary ? {
+    previousMonth: previousSummary.snapshot.month,
+    previousTotal: previousSummary.totals.totalBase,
+    deposits: latestSummary.flow.organicDelta,
+    fxImpact: latestSummary.flow.fxImpactDelta
+  } : null;
 
   const netWorthHistory = useMemo(() => chartData.slice(1).map((point, index) => {
     const previousTotal = chartData[index].BASE;
@@ -338,29 +323,25 @@ export default function Dashboard() {
 
   const currentYear = new Date().getFullYear().toString();
 
-  const { groupsByYear, sortedYears, reversedSnapshots } = useMemo(() => {
-    const groups: Record<string, ParsedSnapshot[]> = {};
-    const reversed = [...snapshots].reverse();
-
-    reversed.forEach(s => {
-      const year = s.month.split('-')[0];
+  const { groupsByYear, sortedYears } = useMemo(() => {
+    const groups: Record<string, typeof snapshotSummaries> = {};
+    [...snapshotSummaries].reverse().forEach(summary => {
+      const year = summary.snapshot.month.split('-')[0];
       if (!groups[year]) groups[year] = [];
-      groups[year].push(s);
+      groups[year].push(summary);
     });
 
     const sorted = Object.keys(groups).sort((a, b) => b.localeCompare(a));
-    return { groupsByYear: groups, sortedYears: sorted, reversedSnapshots: reversed };
-  }, [snapshots]);
+    return { groupsByYear: groups, sortedYears: sorted };
+  }, [snapshotSummaries]);
 
-  const handleOpenDiff = (currentSnapshot: ParsedSnapshot) => {
-    const globalIndex = snapshots.findIndex(s => s.month === currentSnapshot.month);
-    const previousSnapshot = globalIndex > 0 ? snapshots[globalIndex - 1] : null;
+  const handleOpenDiff = (currentMonth: string, previousMonth = '') => {
     setDashboardView(previous => ({
       ...previous,
       modal: {
         type: 'diff',
-        currentMonth: currentSnapshot.month,
-        previousMonth: previousSnapshot?.month || '',
+        currentMonth,
+        previousMonth,
         scrollTop: 0
       }
     }));
@@ -526,10 +507,9 @@ export default function Dashboard() {
           </div>
           {sortedYears.map(year => {
             const yearSnaps = groupsByYear[year];
-            const yearLatestTotals = calculateTotals(yearSnaps[0], baseCurrency, secondaryCurrency);
+            const yearLatestTotals = yearSnaps[0].totals;
             const prevYearStr = String(Number(year) - 1);
-            const prevYearSnaps = groupsByYear[prevYearStr];
-            const prevYearTotals = prevYearSnaps ? calculateTotals(prevYearSnaps[0], baseCurrency, secondaryCurrency) : undefined;
+            const prevYearTotals = groupsByYear[prevYearStr]?.[0].totals;
             const isDefaultOpen = year === currentYear || year === sortedYears[0];
 
             return (
@@ -565,24 +545,22 @@ export default function Dashboard() {
                           <th style={{ width: '20%' }}>Total {secondaryCurrency}</th>
                         )}
                         <th style={{ width: '25%' }}>Breakdown by Currency</th>
-                        <th style={{ width: '10%' }} className="text-right">Actions</th>
+                        <th style={{ width: '10%' }} className="dashboard-snapshot-actions-cell">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {yearSnaps.map(s => {
-                        const totals = calculateTotals(s, baseCurrency, secondaryCurrency);
-                        const globalIndex = reversedSnapshots.findIndex(snap => snap.month === s.month);
-                        const prevSnapshot = reversedSnapshots[globalIndex + 1];
-                        const prevTotals = prevSnapshot ? calculateTotals(prevSnapshot, baseCurrency, secondaryCurrency) : undefined;
-                        const { organicDelta: organicBase, fxImpactDelta: fxImpactBase } = calculateFlowDecomposition(s, prevSnapshot || null, baseCurrency);
+                      {yearSnaps.map(({ snapshot: s, previousSnapshot, totals, flow, hasComments }) => {
+                        const prevTotals = previousSnapshot ? summariesByMonth.get(previousSnapshot.month)?.totals : undefined;
+                        const organicBase = flow?.organicDelta ?? 0;
+                        const fxImpactBase = flow?.fxImpactDelta ?? 0;
 
                         return (
                           <tr key={s.month}>
                             <td style={{ verticalAlign: 'top', paddingTop: '16px' }}>
                               <div style={{ fontWeight: 500, fontSize: '1.05em' }}>{s.month}</div>
                               <div className="flex flex-col gap-1 items-start mt-2">
-                                {hasAnyComments(s) && <button className="btn text-primary hover:underline" style={{ padding: 0, background: 'transparent', border: 'none', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85em', color: '#3b82f6' }} onClick={() => setDashboardView(previous => ({ ...previous, modal: { type: 'notes', month: s.month } }))}><MessageSquare size={14} /> Notes</button>}
-                                <button className="btn text-primary hover:underline" style={{ padding: 0, background: 'transparent', border: 'none', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85em', color: '#10b981' }} onClick={() => handleOpenDiff(s)}><ArrowLeftRight size={14} /> Diff</button>
+                                {hasComments && <button className="btn text-primary hover:underline" style={{ padding: 0, background: 'transparent', border: 'none', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85em', color: '#3b82f6' }} onClick={() => setDashboardView(previous => ({ ...previous, modal: { type: 'notes', month: s.month } }))}><MessageSquare size={14} /> Notes</button>}
+                                <button className="btn text-primary hover:underline" style={{ padding: 0, background: 'transparent', border: 'none', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85em', color: '#10b981' }} onClick={() => handleOpenDiff(s.month, previousSnapshot?.month)}><ArrowLeftRight size={14} /> Diff</button>
                                 {s.duration_seconds !== undefined && s.duration_seconds > 0 && <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75em', color: 'var(--text-secondary)', marginTop: '4px' }}><Clock size={12} /> {formatDuration(s.duration_seconds)}</div>}
                               </div>
                             </td>
@@ -590,7 +568,7 @@ export default function Dashboard() {
                               <div style={{ fontWeight: 500 }}>{formatDashboardBalance(totals.totalBase)}</div>
                               {renderDiff(totals.totalBase, prevTotals?.totalBase)}
 
-                              {prevSnapshot && (Math.abs(organicBase) > 1 || Math.abs(fxImpactBase) > 1) && (
+                              {(Math.abs(organicBase) > 1 || Math.abs(fxImpactBase) > 1) && (
                                 <div style={{ fontSize: '0.75em', marginTop: '8px', padding: '6px 10px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--glass-border)', borderRadius: '6px', display: 'inline-block', minWidth: '135px' }}>
                                   <div style={{ marginBottom: '2px', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                                     <span style={{ color: 'var(--text-secondary)' }}>Deposits:</span>
@@ -613,12 +591,12 @@ export default function Dashboard() {
                                 {renderDiff(totals.totalSecondary, prevTotals?.totalSecondary)}
                               </td>
                             )}
-                            <DashboardCurrencyBreakdown snapshot={s} previous={prevSnapshot} baseCurrency={baseCurrency} totalBase={totals.totalBase} />
-                            <td className="text-right" style={{ verticalAlign: 'top', paddingTop: '16px' }}>
-                              <div className="flex justify-end gap-2">
-                                <Link to={`/snapshot/${s.month}`} className="btn btn-primary" title="Edit" style={{ padding: '8px' }}><Edit size={16} /></Link>
-                                <button className="btn" title={s.month === latestSnapshot?.month ? 'Copy as new snapshot (C)' : 'Copy as new snapshot'} style={{ padding: '8px' }} onClick={() => navigate(`/snapshot/copy/${s.month}`)}><Copy size={16} /></button>
-                                <button className="btn btn-danger" title="Delete snapshot" style={{ padding: '8px' }} onClick={() => handleDelete(s.month)}><Trash2 size={16} /></button>
+                            <DashboardCurrencyBreakdown snapshot={s} previous={previousSnapshot} baseCurrency={baseCurrency} totalBase={totals.totalBase} />
+                            <td className="dashboard-snapshot-actions-cell">
+                              <div className="dashboard-snapshot-actions" role="group" aria-label={`Actions for ${s.month}`}>
+                                <Link to={`/snapshot/${s.month}`} className="btn btn-primary" title="Edit"><Edit size={16} /></Link>
+                                <button type="button" className="btn" title={s.month === latestSnapshot?.month ? 'Copy as new snapshot (C)' : 'Copy as new snapshot'} onClick={() => navigate(`/snapshot/copy/${s.month}`)}><Copy size={16} /></button>
+                                <button type="button" className="btn btn-danger" title="Delete snapshot" onClick={() => handleDelete(s.month)}><Trash2 size={16} /></button>
                               </div>
                             </td>
                           </tr>

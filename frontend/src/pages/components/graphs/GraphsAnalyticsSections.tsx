@@ -1472,7 +1472,14 @@ export function GraphsAnalyticsSections({
             <LineChart data={exchangeRateData} margin={{ top: 10, right: 10, left: 0, bottom: 10 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
               <XAxis dataKey="month" stroke="var(--text-secondary)" style={{ fontSize: '12px' }} />
-              <YAxis yAxisId="left" domain={showRateIndex ? ['auto', 'auto'] : undefined} stroke="var(--text-secondary)" tickFormatter={formatCompact} style={{ fontSize: '12px' }} />
+              <YAxis
+                yAxisId="left"
+                domain={showRateIndex ? ['auto', 'auto'] : undefined}
+                width={showRateIndex ? 'auto' : undefined}
+                stroke="var(--text-secondary)"
+                tickFormatter={showRateIndex ? value => formatFullNumber(Number(value), 6) : formatCompact}
+                style={{ fontSize: '12px' }}
+              />
               {showRateIndex ? (
                 <ReferenceLine yAxisId="left" y={100} stroke="#64748b" strokeDasharray="4 4" />
               ) : (
