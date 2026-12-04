@@ -1,6 +1,10 @@
+import { useId, useState, type MouseEvent } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { calculateCurrencyTotals, convertAmount } from '../../lib/finance';
 import { formatDashboardBalance, formatDashboardCurrencyDelta, formatPercent, getDeltaColor } from '../../lib/format';
 import type { ParsedSnapshot } from '../../types';
+
+const VISIBLE_CURRENCIES = 2;
 
 type DashboardCurrencyBreakdownProps = {
   snapshot: ParsedSnapshot;
@@ -10,6 +14,8 @@ type DashboardCurrencyBreakdownProps = {
 };
 
 export function DashboardCurrencyBreakdown({ snapshot, previous, baseCurrency, totalBase }: DashboardCurrencyBreakdownProps) {
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
   const totals = calculateCurrencyTotals(snapshot);
   const previousTotals = previous ? calculateCurrencyTotals(previous) : {};
   const currencies = new Set([...Object.keys(totals), ...Object.keys(previousTotals)]);
@@ -22,14 +28,25 @@ export function DashboardCurrencyBreakdown({ snapshot, previous, baseCurrency, t
       amount,
       previousAmount,
       delta,
-      deltaLabel: formatDashboardCurrencyDelta(delta, currency)
+      deltaLabel: formatDashboardCurrencyDelta(delta, currency),
+      amountInBase: convertAmount(amount, currency, baseCurrency, snapshot.data.rates)
     };
-  }).sort((a, b) => a.currency.localeCompare(b.currency));
-  const changedRows = rows.filter(row => row.deltaLabel !== null);
-  const unchangedRows = rows.filter(row => row.deltaLabel === null && row.amount !== 0);
+  })
+    .filter(row => row.amount !== 0 || row.deltaLabel !== null)
+    .sort((a, b) => Number(a.amount === 0) - Number(b.amount === 0)
+      || b.amountInBase - a.amountInBase || a.currency.localeCompare(b.currency));
+  const remaining = rows.length - VISIBLE_CURRENCIES;
+  const canExpand = remaining > 0;
+  const visibleRows = expanded ? rows : rows.slice(0, VISIBLE_CURRENCIES);
+  const toggleExpanded = () => setExpanded(open => !open);
 
-  const renderRow = ({ currency, amount, previousAmount, delta, deltaLabel }: (typeof rows)[number]) => {
-    const amountInBase = convertAmount(amount, currency, baseCurrency, snapshot.data.rates);
+  const handleCellClick = ({ currentTarget }: MouseEvent<HTMLTableCellElement>) => {
+    const selection = currentTarget.ownerDocument.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(currentTarget, true)) return;
+    toggleExpanded();
+  };
+
+  const renderRow = ({ currency, amount, amountInBase, previousAmount, delta, deltaLabel }: (typeof rows)[number]) => {
     const percentOfTotal = totalBase > 0 ? (amountInBase / totalBase) * 100 : 0;
     const deltaPercent = previousAmount > 0 ? (delta / previousAmount) * 100 : 0;
 
@@ -52,16 +69,29 @@ export function DashboardCurrencyBreakdown({ snapshot, previous, baseCurrency, t
   };
 
   return (
-    <div className="dashboard-currency-breakdown">
-      {changedRows.map(renderRow)}
-      {unchangedRows.length > 0 && (
-        <details style={{ cursor: 'pointer', marginTop: changedRows.length > 0 ? '8px' : '0' }}>
-          <summary style={{ fontSize: '0.85em', color: '#6366f1', fontWeight: 500, userSelect: 'none', listStyle: 'none' }}>
-            {changedRows.length > 0 ? 'View unchanged' : 'View Breakdown'}
-          </summary>
-          <div className="dashboard-currency-breakdown" style={{ marginTop: '12px' }}>{unchangedRows.map(renderRow)}</div>
-        </details>
+    <td
+      className={`dashboard-currency-breakdown-cell${canExpand ? ' is-expandable' : ''}`}
+      onClick={canExpand ? handleCellClick : undefined}
+    >
+      <div id={listId} className="dashboard-currency-breakdown">{visibleRows.map(renderRow)}</div>
+      {canExpand && (
+        <button
+          type="button"
+          className="scroll-for-more is-horizontal is-compact dashboard-currency-breakdown-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-label={expanded
+            ? `Show fewer currencies for ${snapshot.month}`
+            : `Show ${remaining} more ${remaining === 1 ? 'currency' : 'currencies'} for ${snapshot.month}`}
+          onClick={event => {
+            event.stopPropagation();
+            toggleExpanded();
+          }}
+        >
+          {expanded ? <span>Show less</span> : <span><strong>+{remaining}</strong> more</span>}
+          <ChevronDown className={expanded ? 'is-up' : undefined} size={12} aria-hidden="true" />
+        </button>
       )}
-    </div>
+    </td>
   );
 }

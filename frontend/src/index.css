@@ -1142,10 +1142,29 @@ a { color: var(--accent); text-decoration: none; }
 
 .dashboard-history-table tbody tr:last-child td { border-bottom: 0; }
 
-.dashboard-currency-breakdown { display: flex; flex-direction: column; gap: 8px; }
+.dashboard-history-table .dashboard-currency-breakdown-cell {
+  min-width: 180px;
+  padding-bottom: 16px;
+  vertical-align: top;
+}
+
+.dashboard-history-table .dashboard-currency-breakdown-cell.is-expandable {
+  padding-bottom: 8px;
+  cursor: pointer;
+}
+
+.dashboard-currency-breakdown {
+  display: flex;
+  contain: inline-size;
+  flex-direction: column;
+  gap: 8px;
+  cursor: text;
+  user-select: text;
+}
 
 .dashboard-currency-breakdown-row {
   display: flex;
+  column-gap: 6px;
   padding-bottom: 4px;
   align-items: center;
   justify-content: space-between;
@@ -1153,6 +1172,8 @@ a { color: var(--accent); text-decoration: none; }
 }
 
 .dashboard-currency-breakdown > .dashboard-currency-breakdown-row:last-child { padding-bottom: 0; border-bottom: 0; }
+
+.dashboard-currency-breakdown-row > :last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
 
 @media (max-width: 960px) {
   .dashboard-overview-grid { grid-template-columns: 1fr; }
@@ -3528,7 +3549,8 @@ main > .page-loader { animation: none; }
   transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
-.scroll-for-more:hover { color: var(--text-primary); border-color: rgba(var(--muted-rgb), 0.12); background: rgba(var(--muted-rgb), 0.055); }
+.scroll-for-more:hover,
+.dashboard-currency-breakdown-cell:hover .dashboard-currency-breakdown-toggle { color: var(--text-primary); border-color: rgba(var(--muted-rgb), 0.12); background: rgba(var(--muted-rgb), 0.055); }
 
 .scroll-for-more:focus-visible { box-shadow: 0 0 0 1px rgba(var(--brand-rgb), 0.55); }
 
@@ -3541,6 +3563,8 @@ main > .page-loader { animation: none; }
 .scroll-for-more.is-horizontal { width: 100%; min-height: 20px; margin-top: 5px; }
 
 .scroll-for-more.is-horizontal.is-compact { min-height: 19px; margin-top: 0; font-weight: 700; }
+
+.scroll-for-more.is-horizontal.dashboard-currency-breakdown-toggle { margin-top: 5px; }
 
 .scroll-for-more.is-vertical {
   width: 28px;

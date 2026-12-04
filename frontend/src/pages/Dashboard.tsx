@@ -613,10 +613,8 @@ export default function Dashboard() {
                                 {renderDiff(totals.totalSecondary, prevTotals?.totalSecondary)}
                               </td>
                             )}
-                            <td style={{ verticalAlign: 'top', paddingTop: '12px', paddingBottom: '16px', minWidth: '180px' }}>
-                              <DashboardCurrencyBreakdown snapshot={s} previous={prevSnapshot} baseCurrency={baseCurrency} totalBase={totals.totalBase} />
-                            </td>
-                            <td className="text-right align-top" style={{ paddingTop: '16px' }}>
+                            <DashboardCurrencyBreakdown snapshot={s} previous={prevSnapshot} baseCurrency={baseCurrency} totalBase={totals.totalBase} />
+                            <td className="text-right" style={{ verticalAlign: 'top', paddingTop: '16px' }}>
                               <div className="flex justify-end gap-2">
                                 <Link to={`/snapshot/${s.month}`} className="btn btn-primary" title="Edit" style={{ padding: '8px' }}><Edit size={16} /></Link>
                                 <button className="btn" title={s.month === latestSnapshot?.month ? 'Copy as new snapshot (C)' : 'Copy as new snapshot'} style={{ padding: '8px' }} onClick={() => navigate(`/snapshot/copy/${s.month}`)}><Copy size={16} /></button>
