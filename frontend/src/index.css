@@ -5580,6 +5580,59 @@ main > .page-loader { animation: none; }
 
 .tool-message.is-success { border-color: rgba(var(--success-rgb), 0.4); background: rgba(var(--success-rgb), 0.08); color: var(--success); }
 
+.purchase-price-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.purchase-price-toolbar > span { margin-left: auto; }
+.purchase-price-field { display: grid; gap: 6px; }
+.purchase-price-field label { font-weight: 700; }
+.purchase-price-organization { width: min(280px, 100%); }
+.purchase-price-currency { width: min(140px, 100%); }
+
+.purchase-price-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+}
+
+.purchase-price-table {
+  width: 100%;
+  min-width: 480px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase-price-table :is(th, td) { padding: 11px 13px; text-align: right; }
+.purchase-price-table tr > :first-child { text-align: left; }
+.purchase-price-table thead { background: rgba(var(--surface-rgb), 0.38); color: var(--text-secondary); font-size: 12px; }
+.purchase-price-table tbody tr { border-top: 1px solid var(--glass-border); }
+.purchase-price-table small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 11.5px; font-weight: 400; }
+.purchase-price-asset { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.purchase-price-asset:hover, .purchase-price-asset[aria-expanded='true'] { text-decoration: underline; text-underline-offset: 3px; }
+.purchase-price-asset[aria-expanded='true'] svg { transform: rotate(180deg); }
+.purchase-price-breakdown { min-width: 0; margin-top: 16px; padding: 12px; border: 1px solid var(--glass-border); border-radius: 10px; }
+.purchase-price-breakdown h3, .purchase-price-breakdown h4 { margin: 0; font-size: inherit; }
+.purchase-price-coverage { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; }
+.purchase-price-coverage span { color: var(--text-secondary); }
+.purchase-price-source-group { margin-top: 12px; }
+.purchase-price-source-group h4 { margin-bottom: 6px; }
+.purchase-price-source-group > .purchase-price-table-scroll { max-height: 240px; overflow: auto; }
+.purchase-price-source-table tr > :nth-child(2) { text-align: left; }
+.purchase-price-source-table small { white-space: pre-line; overflow-wrap: anywhere; }
+.purchase-price-source-table a { color: var(--accent); text-underline-offset: 3px; }
+.purchase-price-chart { min-width: 0; margin-top: 16px; padding: 12px; border: 1px solid var(--glass-border); border-radius: 10px; }
+.purchase-price-chart-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.purchase-price-chart-heading span { color: var(--text-secondary); font-size: 12px; }
+.purchase-price-note { margin: 12px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+
 /* Financial calculators */
 
 .calculator-toolbar {
