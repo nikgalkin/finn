@@ -10,7 +10,7 @@ export type FlowSnapshotChange = {
   tag: string;
   label: string;
   delta: number;
-  requiresConfirmation?: true;
+  confirmation?: 'recovered' | 'previousReview';
 };
 
 export type FlowSnapshotReviewState = {
@@ -59,19 +59,28 @@ export const newFlowSnapshotChanges = (
   pending: FlowSnapshotChange[] = []
 ): FlowSnapshotChange[] => {
   const existing = new Set(drafts.map(draft => draft.id));
-  const awaitingApplication = new Set(pending.map(change => change.flowId));
+  const awaitingApplication = new Map(pending.map(change => [change.flowId, change.confirmation]));
   const recovered = new Set(drafts.filter(draft => draft.reviewRecovered).map(draft => draft.id));
-  for (const change of pending) {
-    if (change.requiresConfirmation) recovered.add(change.flowId);
-  }
-  return saved
+  const changes = saved
     .filter(entry => !existing.has(entry.id) || awaitingApplication.has(entry.id) || recovered.has(entry.id))
-    .flatMap(entry => {
-      const changes = flowLegs(entry);
-      return recovered.has(entry.id)
-        ? changes.map(change => ({ ...change, requiresConfirmation: true as const }))
-        : changes;
+    .flatMap((entry): FlowSnapshotChange[] => {
+      const confirmation = recovered.has(entry.id) ? 'recovered' : awaitingApplication.get(entry.id);
+      const legs = flowLegs(entry);
+      return confirmation ? legs.map(leg => ({ ...leg, confirmation })) : legs;
     });
+
+  const hasNewChanges = changes.some(change => !existing.has(change.flowId));
+  const currentReview: FlowSnapshotChange[] = [];
+  const previousReview: FlowSnapshotChange[] = [];
+  for (const change of changes) {
+    const carriedOver = existing.has(change.flowId) && awaitingApplication.has(change.flowId);
+    if (change.confirmation === 'previousReview' || (hasNewChanges && carriedOver)) {
+      previousReview.push({ ...change, confirmation: change.confirmation ?? 'previousReview' });
+    } else {
+      currentReview.push(change);
+    }
+  }
+  return [...currentReview, ...previousReview];
 };
 
 const matchKey = (value: string) => value.trim().toLocaleLowerCase();
@@ -112,7 +121,7 @@ export const previewFlowSnapshotAmounts = (
       : change.candidates.length === 1 ? change.candidates[0] : undefined;
     const before = candidate && (updates.get(candidate.key)?.amount ?? candidate.amount);
     const after = before == null ? undefined : before + change.delta;
-    const checked = candidate?.amount != null && (chosen?.checked ?? !change.requiresConfirmation);
+    const checked = candidate?.amount != null && (chosen?.checked ?? !change.confirmation);
     if (checked && after !== undefined && Number.isFinite(after)) {
       const { key, organizationIndex, balanceIndex } = candidate;
       updates.set(key, { organizationIndex, balanceIndex, amount: after });

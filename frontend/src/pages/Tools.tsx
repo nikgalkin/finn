@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   ArrowLeft,
   ArrowLeftRight,
+  Coins,
   Database,
   Landmark,
   PackageOpen,
@@ -26,6 +27,8 @@ const BackupInspectorModal = lazy(() => import('./components/tools/BackupInspect
   .then(module => ({ default: module.BackupInspectorModal })));
 const ExportCenterModal = lazy(() => import('./components/tools/ExportCenterModal')
   .then(module => ({ default: module.ExportCenterModal })));
+const PurchasePricesModal = lazy(() => import('./components/tools/PurchasePricesModal')
+  .then(module => ({ default: module.PurchasePricesModal })));
 const GrowthGoalCalculatorModal = lazy(() => import('./components/tools/FinancialCalculatorModals')
   .then(module => ({ default: module.GrowthGoalCalculatorModal })));
 const RebalancerCalculatorModal = lazy(() => import('./components/tools/FinancialCalculatorModals')
@@ -42,6 +45,7 @@ type ToolId =
   | 'data-health'
   | 'backup-inspector'
   | 'export-center'
+  | 'purchase-prices'
   | 'growth-goal'
   | 'rebalancer'
   | 'return-calculator'
@@ -121,6 +125,13 @@ const CALCULATORS: ToolDefinition[] = [
     accent: '#14b8a6'
   },
   {
+    id: 'purchase-prices',
+    name: 'Average Purchase Price',
+    description: 'See average purchase prices, price history, and how much of each balance has a recorded price.',
+    icon: Coins,
+    accent: 'var(--accent)'
+  },
+  {
     id: 'deposit-comparator',
     name: 'Deposit Comparator',
     description: 'Weigh two deposits against each other across currencies, rates, compounding and tax.',
@@ -181,7 +192,7 @@ export default function Tools() {
       <section className="tools-section">
         <div className="tools-section-heading">
           <div>
-            <strong>Financial calculators</strong>
+            <strong>Financial</strong>
             <span>Model growth, targets, allocation, returns, and exchange-rate choices.</span>
           </div>
           <span>{CALCULATORS.length} calculators</span>
@@ -229,6 +240,16 @@ export default function Tools() {
           />
         )}>
           <ExportCenterModal onClose={() => setOpenTool(null)} />
+        </Suspense>
+      )}
+      {openTool === 'purchase-prices' && (
+        <Suspense fallback={(
+          <ToolModalLoader
+            label="Loading Average Purchase Price"
+            onClose={() => setOpenTool(null)}
+          />
+        )}>
+          <PurchasePricesModal onClose={() => setOpenTool(null)} />
         </Suspense>
       )}
       {openTool === 'growth-goal' && (

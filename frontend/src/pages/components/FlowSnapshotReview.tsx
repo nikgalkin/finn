@@ -181,7 +181,8 @@ export function FlowSnapshotReview({ changes, flowMonth, initialTargetMonth, dra
               <span>
                 <strong>{row.account} · {row.currency}{row.tag && ` · ${row.tag}`}</strong>
                 <small>{row.label}</small>
-                {row.requiresConfirmation && <small>Select this recovered movement if its balance change is still pending.</small>}
+                {row.confirmation === 'recovered' && <small>Select this recovered movement if its balance change is still pending.</small>}
+                {row.confirmation === 'previousReview' && <small>Pending from the previous review. Select to include.</small>}
               </span>
               <strong className={row.delta < 0 ? 'text-danger' : 'text-success'}>
                 <ReviewAmount value={row.delta} currency={row.currency} signed />

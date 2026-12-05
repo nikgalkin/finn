@@ -4,10 +4,9 @@
 from the **⋯** menu in the header, or press <kbd>T</kbd>. Each tool is a tile; clicking one opens it
 in a modal.
 
-The tiles come in two groups. **Data tools** read and change your Finn data: **Data Health**,
-**Backup Inspector**, **Export Center**, and the **SQL editor**. **Financial calculators** answer
-questions about money and never write anything back: **Growth & Goal Planner**, **Portfolio
-Rebalancer**, **Return Calculator**, **FX Deal Comparator**, and **Deposit Comparator**.
+The **Data tools** group includes **Data Health**, **Backup Inspector**, **Export Center**, and the
+**SQL editor**. The **Financial** group includes **Growth & Goal Planner**, **Portfolio Rebalancer**,
+**Return Calculator**, **FX Deal Comparator**, **Average Purchase Price**, and **Deposit Comparator**.
 
 ## Data Health
 
@@ -314,13 +313,10 @@ Always dry run first and read the row count before applying — `WHERE` clauses 
 
 [authorizer]: https://sqlite.org/c3ref/set_authorizer.html
 
-## Financial calculators
+## Financial
 
-The five calculators are models, not records. None of them writes to the database, so anything you
-type is thrown away when the modal closes. What they do read is your latest snapshot: the amounts,
-the exchange rates and — in the Return Calculator — your Cash Flow entries, so you start from your
-own numbers instead of an empty form. Each has a snapshot button in the toolbar that reloads those
-defaults after you have changed things.
+The calculators prefill inputs from your snapshots and, where applicable, Cash Flow. Their inputs
+reset when you close the modal. The snapshot buttons reload defaults after you have changed them.
 
 The Rebalancer, Return Calculator and Deposit Comparator each carry a collapsed **How to use it**
 panel holding the same steps described below. Expand it from its header and it stays expanded for
@@ -400,6 +396,16 @@ costs in RUB" rather than a fraction. **Fetch Latest** pulls a live rate into Of
 **Reset to reference** goes back to the rate stored in your snapshot. The comparison strip shows the
 effective price of each offer with its fee folded in, which is the number that actually decides the
 winner.
+
+### Average Purchase Price
+
+Choose an organization and a price currency. The table compares weighted purchase prices with the
+latest snapshot rates and shows how much of each current balance has a recorded cost. Unrealized
+gains and losses apply to that portion of the balance.
+
+Select an asset to trace the purchases and transfers that contributed to its cost. Each month links
+to Cash Flow. Hover over a purchase marker to see the amount acquired and the total spent in the
+selected price currency for that month.
 
 ### Deposit Comparator
 

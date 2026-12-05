@@ -117,8 +117,8 @@ test('resolves an identical saved movement and keeps its balance preview through
   assert.deepEqual(serializeFlowPeriodEntries(rebased), serializeFlowPeriodEntries([flowEntryToPeriodDraft(latest)]));
 
   const changes = newFlowSnapshotChanges([latest], rebased);
-  assert.deepEqual(changes.map(({ flowId, delta, requiresConfirmation }) => ({ flowId, delta, requiresConfirmation })), [
-    { flowId: 1, delta: 100, requiresConfirmation: true }
+  assert.deepEqual(changes.map(({ flowId, delta, confirmation }) => ({ flowId, delta, confirmation })), [
+    { flowId: 1, delta: 100, confirmation: 'recovered' }
   ]);
   const rows = findFlowSnapshotRows(changes, [{ id: 'bank', name: 'Bank', balances: [{ currency: 'USD', amount: 50, tags: ['cash'] }] }]);
   assert.deepEqual(previewFlowSnapshotAmounts(rows, {}).amounts, []);
@@ -141,7 +141,7 @@ test('recovers the submitted movement after a lost response even if the draft am
   assert.ok(merged);
   assert.deepEqual(serializeFlowPeriodEntries(merged).map(row => [row.id, row.amount]), [[1, 125]]);
   assert.deepEqual(newFlowSnapshotChanges([{ ...recorded, amount: 125 }], merged)
-    .map(change => [change.flowId, change.delta, change.requiresConfirmation]), [[1, 125, true]]);
+    .map(change => [change.flowId, change.delta, change.confirmation]), [[1, 125, 'recovered']]);
   assert.deepEqual(resolveFlowPeriodMerge(mergeFlowPeriodDrafts([], [edited], [], [submitted]), {}), [edited]);
 
   const savedWithNote = { ...recorded, comment: 'Edited elsewhere' };
@@ -153,7 +153,7 @@ test('recovers the submitted movement after a lost response even if the draft am
   assert.deepEqual(serializeFlowPeriodEntries(linked).map(row => [row.id, row.amount, row.comment]),
     [[1, 125, 'Edited elsewhere']]);
   const preview = newFlowSnapshotChanges([{ ...savedWithNote, amount: 125 }], linked);
-  assert.deepEqual(preview.map(row => [row.flowId, row.delta, row.requiresConfirmation]), [[1, 125, true]]);
+  assert.deepEqual(preview.map(row => [row.flowId, row.delta, row.confirmation]), [[1, 125, 'recovered']]);
 });
 
 test('requires a recovery choice when a movement was moved after the save response was lost', () => {
