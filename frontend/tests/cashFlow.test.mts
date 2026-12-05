@@ -147,6 +147,36 @@ test('rebuilds the unapplied preview after going back and saving with the existi
   assert.deepEqual(newFlowSnapshotChanges(drafts, drafts), []);
 });
 
+test('defaults to the new transfer when another transfer on the same route was already in review', () => {
+  const previous: FlowEntry = {
+    ...income, month: '2026-12', entryType: 'transfer', direction: 'out',
+    account: 'T-Bank', tag: 'deposit', currency: 'RUB', amount: 50_000,
+    toAccount: 'Kapitalbank', toTag: 'checking', toCurrency: 'UZS', toAmount: 7_156_000
+  };
+  const added = { ...previous, id: 2, amount: 25_000, toAmount: 3_578_000 };
+  const pending = newFlowSnapshotChanges([previous], [{}]);
+  const saved = [previous, added];
+  const drafts = [previous, {}];
+  const organizations = [
+    { id: 't-bank', name: 'T-Bank', balances: [{ currency: 'RUB', amount: 100_000, tags: ['deposit'] }] },
+    { id: 'kapitalbank', name: 'Kapitalbank', balances: [{ currency: 'UZS', amount: 0, tags: ['checking'] }] }
+  ];
+  const preview = (changes: typeof pending) => previewFlowSnapshotAmounts(findFlowSnapshotRows(changes, organizations), {});
+
+  const expectedAmounts = [
+    { organizationIndex: 0, balanceIndex: 0, amount: 75_000 },
+    { organizationIndex: 1, balanceIndex: 0, amount: 3_578_000 }
+  ];
+  assert.deepEqual(preview(newFlowSnapshotChanges(saved, drafts)).amounts, expectedAmounts);
+
+  const changes = newFlowSnapshotChanges(saved, drafts, pending);
+  assert.deepEqual(preview(changes).rows.map(row => [row.flowId, row.delta, row.checked]), [
+    [2, -25_000, true], [2, 3_578_000, true], [1, -50_000, false], [1, 7_156_000, false]
+  ]);
+  assert.deepEqual(preview(changes).amounts, expectedAmounts);
+  assert.deepEqual(preview(newFlowSnapshotChanges(saved, saved, changes)).amounts, expectedAmounts);
+});
+
 test('selects external movements and both transfer legs in the snapshot interval without changing the journal', () => {
   const entries: FlowEntry[] = ['2026-09', '2026-10', '2026-11'].flatMap(month => [
     { ...income, month }, { ...income, month, entryType: 'transfer' }
