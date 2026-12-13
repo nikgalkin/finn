@@ -21,7 +21,6 @@ const CommentFeed = lazy(() => loadDeferredRoutes().then(module => ({ default: m
 const GraphsPage = lazy(() => loadDeferredRoutes().then(module => ({ default: module.GraphsPage })));
 const Settings = lazy(() => loadDeferredRoutes().then(module => ({ default: module.Settings })));
 const CashFlow = lazy(() => loadDeferredRoutes().then(module => ({ default: module.CashFlow })));
-const AIChat = lazy(() => loadDeferredRoutes().then(module => ({ default: module.AIChat })));
 const Tools = lazy(() => loadDeferredRoutes().then(module => ({ default: module.Tools })));
 const StyleLab = lazy(() => import('./pages/StyleLab'));
 
@@ -236,7 +235,6 @@ function App() {
             <Route path="/feed" element={<CommentFeed />} />
             <Route path="/graphs" element={<GraphsPage />} />
             <Route path="/flow" element={<CashFlow />} />
-            <Route path="/assistant" element={<AIChat />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/style-lab" element={<StyleLab />} />
             <Route path="/loader-debug" element={<Navigate replace to="/style-lab" />} />

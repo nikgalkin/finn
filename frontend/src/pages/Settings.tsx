@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
-import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripVertical, Save, Plus, RefreshCw, RotateCcw, Server, Trash2, TrendingUp, Wallet } from 'lucide-react';
+import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripVertical, Save, Plus, RefreshCw, RotateCcw, Trash2, TrendingUp, Wallet } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { API_URL, getCurrencyColor } from '../types';
-import type { AppSettings, CashFlowSettings, ConfiguredOrganization, LocalAISettings, LocalAIStatus, Snapshot } from '../types';
+import type { AppSettings, CashFlowSettings, ConfiguredOrganization, Snapshot } from '../types';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
-import { normalizeOrganizations } from '../lib/organizationSettings';
+import { normalizeOrganizations, organizationAliasErrors } from '../lib/organizationSettings';
 import { serializeSettingsForComparison } from '../lib/settingsComparison';
 import { SETTINGS_UPDATED_EVENT, useSettings } from '../hooks/useSettings';
 import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
@@ -48,7 +48,6 @@ const compactButtonStyle = { padding: '6px 12px', fontSize: '13px' };
 const iconButtonStyle = { padding: '8px' };
 const inputRowStyle = { height: '36px' };
 const DEFAULT_CASH_FLOW: CashFlowSettings = { enabled: false, sources: [], taxRates: {}, categories: [] };
-const DEFAULT_LOCAL_AI: LocalAISettings = { enabled: false, provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', model: '' };
 const normalizeListValue = (value: string) => value.trim().toLocaleLowerCase();
 const normalizeCurrencyCode = (value: string) => value.trim().toUpperCase();
 const sanitizeCurrencyCodeInput = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
@@ -199,8 +198,6 @@ export default function Settings() {
   const [validationIssues, setValidationIssues] = useState<SettingsValidationIssue[]>([]);
   const [validatedCurrencyIndexes, setValidatedCurrencyIndexes] = useState<Set<number>>(() => new Set());
   const [archiveImpact, setArchiveImpact] = useState<ArchiveImpact | null>(null);
-  const [aiStatus, setAIStatus] = useState<LocalAIStatus | null>(null);
-  const [aiProbing, setAIProbing] = useState(false);
   const [draggedOrganizationIndex, setDraggedOrganizationIndex] = useState<number | null>(null);
   const [organizationDropTargetIndex, setOrganizationDropTargetIndex] = useState<number | null>(null);
   const scrollBodyRefs = useRef<Record<ScrollableSettingsListKey, HTMLDivElement | null>>({
@@ -215,6 +212,7 @@ export default function Settings() {
     draftSettings !== null && serializeSettingsForComparison(draftSettings) !== serializeSettingsForComparison(savedSettings)
   ), [draftSettings, savedSettings]);
   const duplicateOrganizations = useMemo(() => findDuplicateValues(settings.organizations.map(organization => organization.name)), [settings.organizations]);
+  const aliasErrors = useMemo(() => organizationAliasErrors(settings.organizations), [settings.organizations]);
   const duplicateCurrencies = useMemo(() => findDuplicateValues(settings.currencies), [settings.currencies]);
   const duplicateTags = useMemo(() => findDuplicateValues(settings.tags || []), [settings.tags]);
   const duplicateFlowSources = useMemo(() => findDuplicateValues(settings.cashFlow?.sources || []), [settings.cashFlow?.sources]);
@@ -236,35 +234,6 @@ export default function Settings() {
     container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
   }, [settings.cashFlow?.categories.length, settings.cashFlow?.sources.length, settings.currencies.length, settings.organizations.length, settings.tags?.length]);
 
-  const probeLocalAI = async (localAI = settings.localAI) => {
-    if (!localAI) return;
-    setAIProbing(true);
-    try {
-      const response = await fetch(`${API_URL}/ai/probe`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(localAI)
-      });
-      const payload = await response.json() as LocalAIStatus & { error?: string };
-      setAIStatus(payload);
-    } catch (error) {
-      setAIStatus({
-        enabled: localAI.enabled,
-        connected: false,
-        baseUrl: localAI.baseUrl,
-        selectedModel: localAI.model,
-        models: [],
-        snapshotCount: 0,
-        contextBytes: 0,
-        dataFingerprint: '',
-        availableMonths: [],
-        error: error instanceof Error ? error.message : 'Connection check failed'
-      });
-    } finally {
-      setAIProbing(false);
-    }
-  };
-
   const { pendingNavigation, cancelLeave } = useUnsavedNavigation({
     isDirty,
     escapeBlocked: validationIssues.length > 0 || archiveImpact !== null
@@ -274,6 +243,9 @@ export default function Settings() {
     if (saving) return;
     const issues: SettingsValidationIssue[] = [
       ...duplicateIssues(duplicateOrganizations, 'Organization', 'This organization is listed more than once.'),
+      ...Array.from(aliasErrors, ([index, message]) => ({
+        section: 'Anonymized MCP name', value: settings.organizations[index].mcpAlias?.trim() || '', message
+      })),
       ...duplicateIssues(duplicateCurrencies, 'Currency', 'This currency is listed more than once.'),
       ...duplicateIssues(duplicateTags, 'Balance tag', 'This balance tag is listed more than once.'),
       ...duplicateIssues(duplicateFlowCategories, 'Cash Flow category', 'This Cash Flow category is listed more than once.'),
@@ -320,7 +292,6 @@ export default function Settings() {
       organizations: normalizeOrganizations(settings.organizations),
       cashFlow: {
         enabled: settings.cashFlow?.enabled ?? false,
-        applyToSnapshot: settings.cashFlow?.applyToSnapshot ?? true,
         sources: (settings.cashFlow?.sources || []).map(source => source.trim()).filter(Boolean),
         taxRates: Object.fromEntries((settings.cashFlow?.sources || []).flatMap(source => {
           const normalizedSource = source.trim();
@@ -514,10 +485,6 @@ export default function Settings() {
     });
   };
 
-  const updateLocalAI = (patch: Partial<LocalAISettings>) => {
-    setSettings({ ...settings, localAI: { ...DEFAULT_LOCAL_AI, ...settings.localAI, ...patch } });
-  };
-
   const updateCashFlow = (patch: Partial<NonNullable<typeof settings.cashFlow>>) => {
     setSettings({ ...settings, cashFlow: { ...DEFAULT_CASH_FLOW, ...settings.cashFlow, ...patch } });
   };
@@ -564,11 +531,6 @@ export default function Settings() {
     delete taxRates[removedSource];
     updateCashFlow({ sources: removeAt(currentSources, index), taxRates });
   };
-
-  const chatModels = useMemo(() => (aiStatus?.models || []).filter(model => {
-    const value = `${model.id} ${model.type || ''}`.toLowerCase();
-    return !value.includes('embed') && !value.includes('rerank') && !value.includes('whisper');
-  }), [aiStatus?.models]);
 
   const renderListSection = (title: string, list: SettingsListKey, placeholder?: string) => (
     <div className="glass-panel" style={{ padding: '18px 20px' }}>
@@ -684,12 +646,39 @@ export default function Settings() {
     </div>
   );
 
+  const renderOrganizationAlias = (organization: ConfiguredOrganization, index: number) => {
+    const error = aliasErrors.get(index);
+    return (
+      <input
+        id={`settings-organization-${index}-alias`}
+        className="input settings-organization-alias"
+        aria-label={`Anonymized MCP name for ${organization.name || `organization ${index + 1}`}`}
+        placeholder="Anonymized name"
+        value={organization.mcpAlias ?? ''}
+        onChange={event => updateOrganization(index, { mcpAlias: event.target.value || undefined })}
+        aria-invalid={!!error}
+        title={error || 'Name shown to MCP when account name anonymization is enabled. Leave blank to generate one per connection.'}
+        style={{ ...inputRowStyle, borderColor: error ? 'var(--danger)' : undefined }}
+      />
+    );
+  };
+
   const renderOrganizationsSection = () => (
     <div className="glass-panel" style={{ padding: '18px 20px' }}>
       <div className="flex justify-between items-center mb-2">
         <div className="flex items-center gap-2">
           <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600 }}>Organizations</h3>
-          <HelpTooltip text="Drag organizations into your preferred order. Choose a chart color or use Auto. Country is optional and stored as an ISO 3166-1 alpha-3 code, for example DEU or USA." ariaLabel="Organization settings explanation" width={320} />
+          <HelpTooltip
+            text={
+              <>
+                Drag organizations to reorder them. Choose a chart color or use Auto. Country is optional and uses a three-letter ISO code such as DEU or USA.
+                {'\n\n'}
+                Set <code>anonymize_account_names</code> to <code>true</code> under <code>mcp</code> in your Finn config and reconnect. Leave an anonymized name blank to generate one per connection. Amounts and other fields stay visible.
+              </>
+            }
+            ariaLabel="Organization settings explanation"
+            width={320}
+          />
         </div>
         <button className="btn" style={compactButtonStyle} onClick={addOrganization} aria-label="Add organization">
           <Plus size={14} /> Add
@@ -759,6 +748,7 @@ export default function Settings() {
                   <span style={{ color: 'var(--danger)', fontSize: '11px', fontWeight: 600 }}>Duplicate</span>
                 )}
               </div>
+              {renderOrganizationAlias(organization, index)}
               <CountrySelect id={`organization-country-${index}`} value={organization.country} onChange={country => updateOrganization(index, { country })} />
               <OrganizationColorField index={index} organization={organization} onChange={color => updateOrganization(index, { color })} />
               <button className="btn" style={{ ...iconButtonStyle, color: '#fbbf24', borderColor: 'rgba(var(--warning-rgb), 0.3)' }} onClick={() => requestArchiveOrganization(index)} title={`Archive ${organization.name || 'organization'}`}>
@@ -779,8 +769,9 @@ export default function Settings() {
           </summary>
           <div id="settings-archived-organizations-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px', maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto', paddingRight: '4px' }}>
             {archivedOrganizations.map(({ organization, index }) => (
-              <div key={index} className="flex items-center gap-2" style={{ minHeight: '36px', padding: '5px 8px 5px 12px', borderRadius: '8px', background: 'rgba(var(--surface-rgb), 0.38)', border: '1px solid var(--glass-border)' }}>
+              <div key={index} className="flex items-center gap-2 settings-archived-organization" style={{ minHeight: '36px', padding: '5px 8px 5px 12px', borderRadius: '8px', background: 'rgba(var(--surface-rgb), 0.38)', border: '1px solid var(--glass-border)' }}>
                 <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: '13px' }}>{organization.name}</span>
+                {renderOrganizationAlias(organization, index)}
                 <span style={{ color: 'var(--text-secondary)', fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em' }}>{organization.country || '—'}</span>
                 <OrganizationColorField index={index} organization={organization} onChange={color => updateOrganization(index, { color })} />
                 <button className="btn" style={compactButtonStyle} onClick={() => restoreOrganization(index)} title={`Restore ${organization.name}`}>
@@ -893,29 +884,6 @@ export default function Settings() {
           </section>
         }
       >
-          <section className="cash-flow-settings-status">
-            <div className="flex items-center gap-2">
-              <span id="settings-apply-flow-label">Apply Cash Flow to snapshot</span>
-              <HelpTooltip text="After saving new movements with an own account, review balance changes. The snapshot defaults to the Cash Flow month." ariaLabel="Apply Cash Flow to snapshot explanation" />
-            </div>
-            <div className="settings-enabled-switch" role="group" aria-labelledby="settings-apply-flow-label">
-              {[false, true].map(enabled => {
-                const active = (settings.cashFlow?.applyToSnapshot ?? true) === enabled;
-                return (
-                  <button
-                    key={String(enabled)}
-                    type="button"
-                    className={active ? `is-active is-${enabled ? 'on' : 'off'}` : ''}
-                    aria-pressed={active}
-                    disabled={!settings.cashFlow?.enabled}
-                    onClick={() => updateCashFlow({ applyToSnapshot: enabled })}
-                  >
-                    {enabled ? 'On' : 'Off'}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
           <div className="cash-flow-settings-grid" style={{ opacity: settings.cashFlow?.enabled ? 1 : 0.55 }}>
             <section className="cash-flow-settings-section">
               <div className="cash-flow-settings-section-header">
@@ -1010,73 +978,6 @@ export default function Settings() {
           </div>
       </SettingsPanel>
 
-      <SettingsPanel
-        title="Local AI" description="Connection settings and model selection"
-        intro="Connect Finn to an OpenAI-compatible model server running on this computer."
-        icon={<Server size={17} />} enabled={settings.localAI?.enabled ?? false}
-        onEnabledChange={enabled => updateLocalAI({ enabled })}
-      >
-          <div className="local-ai-settings-content" style={{ opacity: settings.localAI?.enabled ? 1 : 0.55 }}>
-            <div className="local-ai-settings-grid">
-              <div className="cash-flow-field">
-                <label>Provider</label>
-                <select
-                  id="settings-local-ai-provider"
-                  name="settings-local-ai-provider"
-                  className="input" value={settings.localAI?.provider || 'lmstudio'} disabled={!settings.localAI?.enabled}
-                  onChange={event => updateLocalAI({ provider: event.target.value as LocalAISettings['provider'] })}
-                >
-                  <option value="lmstudio">LM Studio</option>
-                  <option value="openai-compatible">OpenAI compatible</option>
-                </select>
-              </div>
-              <div className="cash-flow-field">
-                <label>Server URL</label>
-                <input
-                  id="settings-local-ai-server-url"
-                  name="settings-local-ai-server-url"
-                  className="input" value={settings.localAI?.baseUrl || 'http://127.0.0.1:1234/v1'} disabled={!settings.localAI?.enabled}
-                  onChange={event => updateLocalAI({ baseUrl: event.target.value })}
-                  placeholder="http://127.0.0.1:1234/v1"
-                />
-              </div>
-              <div className="cash-flow-field">
-                <label>Chat model</label>
-                <select
-                  id="settings-local-ai-model"
-                  name="settings-local-ai-model"
-                  className="input" value={settings.localAI?.model || ''} disabled={!settings.localAI?.enabled}
-                  onChange={event => updateLocalAI({ model: event.target.value })}
-                >
-                  <option value="">Auto-select first chat model</option>
-                  {chatModels.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
-                  {!!settings.localAI?.model && !chatModels.some(model => model.id === settings.localAI?.model) && (
-                    <option value={settings.localAI.model}>{settings.localAI.model}</option>
-                  )}
-                </select>
-              </div>
-              <button
-                className="btn" onClick={() => void probeLocalAI()}
-                disabled={aiProbing || !settings.localAI?.enabled}
-              >
-                {aiProbing ? <Spinner label="Checking local AI server" size={15} /> : <RefreshCw size={15} />} Test
-              </button>
-            </div>
-
-            {settings.localAI?.enabled && (
-              <div className="local-ai-settings-status" style={{ color: aiStatus?.connected ? 'var(--success)' : aiStatus ? 'var(--danger)' : 'var(--text-secondary)' }}>
-                {aiProbing
-                  ? <Spinner label="Checking local AI server" size={14} />
-                  : aiStatus?.connected
-                    ? `Connected · ${aiStatus.selectedModel || 'model auto-selected'} · ${chatModels.length} chat model${chatModels.length === 1 ? '' : 's'} available`
-                    : aiStatus?.error || 'Save settings, start LM Studio Server, then test the connection.'}
-              </div>
-            )}
-            <div className="local-ai-settings-privacy">
-              For privacy, Finn accepts loopback addresses only. The financial dataset is sent directly from the Go backend to the local server.
-            </div>
-          </div>
-      </SettingsPanel>
 
       {pendingNavigation !== null && (
         <ConfirmLeaveModal

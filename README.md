@@ -34,7 +34,7 @@ A tour of the app: monthly snapshots, multi-currency balances, and the analytics
 * **Math in inputs:** Enter expressions such as `15000 + 5000` directly in a balance field
 * **Local and private:** Store all data locally in SQLite, with no cloud sync or telemetry. The only outbound request is the optional exchange-rate fetch, which asks a public currency API for the rates of the currencies you track and never sends your balances
 * **Multi-target backups:** Create raw backups or ones encrypted with authenticated AES-256-GCM in multiple local or cloud-synced folders, each with its own retention policy
-* **Local AI assistant:** Analyze selected snapshots and precomputed metrics with a local model, or copy the prepared prompt to another AI tool
+* **Local MCP server:** Connect an AI client to Finn to read net worth, snapshots, and Cash Flow. You can [anonymize account names](docs/mcp.md#anonymize-account-names). Enable writes to add confirmed movements from a request or screenshot to the Cash Flow journal. Snapshots stay read-only over MCP.
 * **Data utilities:** Scan data health, inspect and verify restore points, and export selected periods as portable JSON or a CSV bundle
 * **SQL editor:** Fix data directly when the UI is the long way round — click any result cell to build an `UPDATE` for it, including ranges and JSON fields, then dry run it to see what would change before anything is saved
 
@@ -57,7 +57,7 @@ When enabled, Cash Flow also provides:
 * [Usage guide and screenshots](docs/usage.md) — configure currencies, create snapshots, and work with charts
 * [Optional Cash Flow](docs/cash-flow.md) — enable the journal and import movements from CSV
 * [Backups and recovery](docs/backups.md) — configure targets, encryption, retention, and restore a backup
-* [Local AI Assistant](docs/local-ai.md) — connect a local model or prepare a prompt for another AI tool
+* [MCP integration](docs/mcp.md) — connect an AI client and try reading and writing against the demo database
 * [Tools](docs/tools.md) — run data-health checks, inspect backups, export data, make protected direct fixes with the SQL editor, or model growth, rebalancing, returns, exchange deals and deposits with the financial calculators
 * [Development](docs/development.md) — prerequisites, project structure, tech stack, and local startup
 * [Release pipeline](docs/releases.md) — CI checks, automatic versioning, tags, artifacts, and release publication

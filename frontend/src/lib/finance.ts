@@ -10,6 +10,10 @@ type SnapshotTotals = {
 export type FlowDecomposition = {
   organicDelta: number;
   fxImpactDelta: number;
+} | {
+  organicDelta: null;
+  fxImpactDelta: null;
+  missingRate: string;
 };
 
 type EstimatedCapitalReturn = {
@@ -144,7 +148,17 @@ export const normalizeRates = (
   });
 
   const baseRate = numericRates[baseCurrency];
-  if (!(baseRate > 0)) return { ...numericRates, [baseCurrency]: 1 };
+  if (!(baseRate > 0)) {
+    const quotes = Object.values(numericRates);
+    // Older snapshots sometimes omitted the base itself. An explicit non-unit
+    // RUB quote distinguishes these from snapshots implicitly quoted in RUB.
+    if (!quotes.length || (!quotes.includes(1) && (baseRate !== undefined || numericRates.RUB > 0))) {
+      return { ...numericRates, [baseCurrency]: 1 };
+    }
+    const source = inferRateReferenceCurrency(numericRates);
+    if (!Object.hasOwn(numericRates, source)) numericRates[source] = 1;
+    return numericRates;
+  }
   if (baseRate === 1) return numericRates;
 
   // Legacy RUB-based snapshots may omit their unit quote. Keep it when rebasing.
@@ -268,34 +282,31 @@ export const calculateFlowDecomposition = (
   previous: ParsedSnapshot | null,
   baseCurrency: string
 ): FlowDecomposition => {
-  if (!previous) {
-    return {
-      organicDelta: current.data.organizations.reduce((total, org) => {
-        return total + org.balances.reduce((orgTotal, balance) => {
-          return orgTotal + convertAmount(toNumber(balance.amount), balance.currency, baseCurrency, current.data.rates);
-        }, 0);
-      }, 0),
-      fxImpactDelta: 0
-    };
-  }
-
   const currentCurrencies = calculateCurrencyTotals(current);
-  const previousCurrencies = calculateCurrencyTotals(previous);
-  const allCurrencies = Array.from(new Set([...Object.keys(currentCurrencies), ...Object.keys(previousCurrencies)]));
+  const previousCurrencies = previous ? calculateCurrencyTotals(previous) : {};
+  const currencies = new Set([...Object.keys(currentCurrencies), ...Object.keys(previousCurrencies)]);
+  let organicDelta = 0;
+  let fxImpactDelta = 0;
 
-  return allCurrencies.reduce<FlowDecomposition>((result, currency) => {
-    const currentAmount = currentCurrencies[currency] || 0;
-    const previousAmount = previousCurrencies[currency] || 0;
-    const amountDelta = currentAmount - previousAmount;
+  for (const currency of currencies) {
+    const amount = currentCurrencies[currency] || 0;
+    const opening = previousCurrencies[currency] || 0;
+    if (!amount && !opening) continue;
 
-    const currentRateInBase = convertAmount(1, currency, baseCurrency, current.data.rates);
-    const previousRateInBase = convertAmount(1, currency, baseCurrency, previous.data.rates);
-
-    result.organicDelta += amountDelta * currentRateInBase;
-    result.fxImpactDelta += previousAmount * (currentRateInBase - previousRateInBase);
-
-    return result;
-  }, { organicDelta: 0, fxImpactDelta: 0 });
+    const currentRate = convertAmount(1, currency, baseCurrency, current.data.rates);
+    if (!(currentRate > 0)) {
+      return { organicDelta: null, fxImpactDelta: null, missingRate: `${currency}/${baseCurrency} (${current.month})` };
+    }
+    organicDelta += (amount - opening) * currentRate;
+    if (opening && previous) {
+      const previousRate = convertAmount(1, currency, baseCurrency, previous.data.rates);
+      if (!(previousRate > 0)) {
+        return { organicDelta: null, fxImpactDelta: null, missingRate: `${currency}/${baseCurrency} (${previous.month})` };
+      }
+      fxImpactDelta += opening * (currentRate - previousRate);
+    }
+  }
+  return { organicDelta, fxImpactDelta };
 };
 
 export const calculateNetExternalFlow = (
@@ -324,10 +335,25 @@ export const calculateEstimatedCapitalReturn = (
 };
 
 const balanceAccountKey = (account: string, currency: string) => `${account}\u001f${currency}`;
-const analyticalTags = (tags?: string[]) => {
+export const analyticalTags = (tags?: string[]) => {
   const filteredTags = tags?.filter(Boolean) || [];
   return filteredTags.length > 0 ? filteredTags : ['untagged'];
 };
+
+/** Split automatic flows by tagged capital on both sides of the snapshot interval. */
+export function automaticTagShares(
+  tags: readonly string[],
+  opening?: ReadonlyMap<string, number>,
+  closing?: ReadonlyMap<string, number>
+) {
+  const weights = (weight: (amount: number) => number) => tags.map(tag =>
+    weight(opening?.get(tag) ?? 0) + weight(closing?.get(tag) ?? 0)
+  );
+  let values = weights(amount => Math.max(0, amount));
+  if (!values.some(value => value > 0)) values = weights(Math.abs);
+  const total = values.reduce((sum, value) => sum + value, 0);
+  return new Map(tags.map((tag, index) => [tag, total > 0 ? values[index] / total : 1 / tags.length]));
+}
 
 export const calculateTaggedCapitalReturns = (
   current: ParsedSnapshot,
@@ -440,20 +466,11 @@ export const calculateTaggedCapitalReturns = (
 
     // Preserve the actual tagged balances. Adding a checking balance alongside
     // a deposit must never redistribute the deposit's opening or closing value.
-    const flowWeights = new Map(allocationTags.map(tag => [tag,
-      Math.max(0, previousBalance?.amountsByTag.get(tag) || 0) + Math.max(0, currentBalance?.amountsByTag.get(tag) || 0)
-    ]));
-    let flowWeightTotal = Array.from(flowWeights.values()).reduce((sum, value) => sum + value, 0);
-    if (flowWeightTotal === 0) {
-      allocationTags.forEach(tag => flowWeights.set(tag,
-        Math.abs(previousBalance?.amountsByTag.get(tag) || 0) + Math.abs(currentBalance?.amountsByTag.get(tag) || 0)));
-      flowWeightTotal = Array.from(flowWeights.values()).reduce((sum, value) => sum + value, 0);
-    }
+    const shares = automaticTagShares(allocationTags, previousBalance?.amountsByTag, currentBalance?.amountsByTag);
     allocationTagCounts.set(key, allocationTags.length);
     const automaticFlow = assignedFlows.get(key);
     const details = new Map(tags.map(tag => {
-      const share = flowWeightTotal > 0 ? (flowWeights.get(tag) || 0) / flowWeightTotal
-        : allocationTags.includes(tag) ? 1 / allocationTags.length : 0;
+      const share = shares.get(tag) ?? 0;
       const explicitFlow = directTagFlows.get(key)?.get(tag);
       const openingBalance = previousBalance?.amountsByTag.get(tag) || 0;
       const closingBalance = currentBalance?.amountsByTag.get(tag) || 0;

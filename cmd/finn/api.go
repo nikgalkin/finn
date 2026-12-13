@@ -29,6 +29,7 @@ func settingsWithDefaults(value string) (string, error) {
 		return "", fmt.Errorf("decode settings: %w", err)
 	}
 
+	delete(settings, "localAI")
 	if currencies, exists := settings["currencies"]; !exists || currencies == nil {
 		settings["currencies"] = defaultCurrencies
 	}
@@ -44,9 +45,7 @@ func settingsWithDefaults(value string) (string, error) {
 	if categories, exists := cashFlow["categories"]; !exists || categories == nil {
 		cashFlow["categories"] = defaultFlowCategories
 	}
-	if _, ok := cashFlow["applyToSnapshot"].(bool); !ok {
-		cashFlow["applyToSnapshot"] = true
-	}
+	delete(cashFlow, "applyToSnapshot")
 
 	normalized, err := json.Marshal(settings)
 	if err != nil {
@@ -110,7 +109,7 @@ func newCORSMiddleware() gin.HandlerFunc {
 }
 
 // requireLocalRequest keeps every endpoint of a group reachable only from this
-// machine. The snapshot, settings, flow and AI endpoints all read or write the
+// machine. The snapshot, settings and flow endpoints all read or write the
 // user's financial data, so a page on any other origin must not reach them.
 func requireLocalRequest(message string) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -130,10 +129,8 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 		c.JSON(http.StatusOK, gin.H{"version": version})
 	})
 
-	setupAIAPI(api, db)
 	setupFlowAPI(api, db)
 	setupSnapshotCommentAPI(api, db)
-	setupSnapshotBalanceAPI(api, db)
 
 	api.POST("/shutdown", func(c *gin.Context) {
 		if c.Query("skip_backup") == "true" {
@@ -201,84 +198,61 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 		c.JSON(http.StatusOK, gin.H{"id": id, "month": month, "data": data, "duration_seconds": durationSeconds, "revision": snapshotRevision(id, durationSeconds, data)})
 	})
 
-	api.PUT("/snapshots/:month", func(c *gin.Context) {
-		origMonth := c.Param("month")
+	saveSnapshot := func(c *gin.Context) {
 		var req struct {
 			SnapshotRequest
-			ExpectedRevision string `json:"expectedRevision" binding:"required"`
+			ExpectedRevision string `json:"expectedRevision"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
-		}
-
-		conflict := func() {
-			c.JSON(http.StatusConflict, gin.H{"error": "The saved snapshot changed while you were editing. Your draft is still open.", "code": "snapshot_changed"})
-		}
-		missing := func() {
-			c.JSON(http.StatusConflict, gin.H{"error": "The original snapshot no longer exists. Choose a month and save the draft as a new snapshot.", "code": "snapshot_missing"})
 		}
 		ctx := c.Request.Context()
-		var id int64
-		var data string
-		var durationSeconds int
-		err := db.QueryRowContext(ctx, "SELECT id, data, coalesce(duration_seconds, 0) FROM snapshots WHERE month = ?", origMonth).Scan(&id, &data, &durationSeconds)
-		if err == sql.ErrNoRows {
-			missing()
-			return
-		}
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		if req.ExpectedRevision != snapshotRevision(id, durationSeconds, data) {
-			conflict()
-			return
-		}
-		err = db.QueryRowContext(ctx, `UPDATE snapshots SET month = ?, data = ?, duration_seconds = ?
-			WHERE id = ? AND month = ? AND data = ? AND coalesce(duration_seconds, 0) = ? RETURNING id`,
-			req.Month, req.Data, max(req.DurationSeconds, 0), id, origMonth, data, durationSeconds).Scan(&id)
-		switch {
-		case err == sql.ErrNoRows:
-			var exists bool
-			err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM snapshots WHERE month = ?)", origMonth).Scan(&exists)
-			switch {
-			case err != nil:
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			case exists:
-				conflict()
-			default:
-				missing()
+		defer tx.Rollback()
+		if origMonth := c.Param("month"); origMonth != "" {
+			if req.ExpectedRevision == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "A snapshot revision is required."})
+				return
 			}
-			return
-		case errors.Is(err, sqlite3.CONSTRAINT_UNIQUE):
+			var id int64
+			var data string
+			var duration int
+			err = tx.QueryRowContext(ctx, "SELECT id,data,coalesce(duration_seconds,0) FROM snapshots WHERE month = ?", origMonth).Scan(&id, &data, &duration)
+			if errors.Is(err, sql.ErrNoRows) {
+				c.JSON(http.StatusConflict, gin.H{"error": "The original snapshot no longer exists. Choose a month and save the draft as a new snapshot.", "code": "snapshot_missing"})
+				return
+			}
+			if err == nil && snapshotRevision(id, duration, data) != req.ExpectedRevision {
+				c.JSON(http.StatusConflict, gin.H{"error": "The saved snapshot changed while you were editing. Your draft is still open.", "code": "snapshot_changed"})
+				return
+			}
+			if err == nil {
+				_, err = tx.ExecContext(ctx, "UPDATE snapshots SET month=?, data=?, duration_seconds=? WHERE id=?", req.Month, req.Data, max(req.DurationSeconds, 0), id)
+			}
+		} else {
+			_, err = tx.ExecContext(ctx, "INSERT INTO snapshots (month,data,duration_seconds) VALUES (?,?,?)", req.Month, req.Data, max(req.DurationSeconds, 0))
+		}
+		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 			c.JSON(http.StatusConflict, gin.H{"error": "A snapshot for the requested month already exists."})
 			return
-		case err != nil:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
-
-	api.POST("/snapshots", func(c *gin.Context) {
-		var req SnapshotRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-
-		_, err := db.ExecContext(c.Request.Context(), "INSERT INTO snapshots (month, data, duration_seconds) VALUES (?, ?, ?)", req.Month, req.Data, max(req.DurationSeconds, 0))
-		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
-			c.JSON(http.StatusConflict, gin.H{"error": "snapshot for this month already exists"})
-			return
 		}
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		if err := tx.Commit(); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	}
+	api.PUT("/snapshots/:month", saveSnapshot)
+	api.POST("/snapshots", saveSnapshot)
 
 	api.DELETE("/snapshots/:month", func(c *gin.Context) {
 		month := c.Param("month")
@@ -315,6 +289,15 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			Value string `json:"value" binding:"required"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		var settings organizationSettings
+		if err := json.Unmarshal([]byte(req.Value), &settings); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid organization settings"})
+			return
+		}
+		if _, err := settings.accountNames(nil); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

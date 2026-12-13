@@ -14,6 +14,9 @@ type Config struct {
 	App      AppConfig    `mapstructure:"app"`
 	Database DBConfig     `mapstructure:"database"`
 	Backup   BackupConfig `mapstructure:"backup"`
+	MCP      struct {
+		AnonymizeAccountNames bool `mapstructure:"anonymize_account_names"`
+	} `mapstructure:"mcp"`
 }
 
 type AppConfig struct {
@@ -63,7 +66,6 @@ func LoadConfig(explicitPath string) *Config {
 	// 2. Настраиваем подтягивание переменных окружения (Environment Variables)
 	v.SetEnvPrefix("FINN")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_")) // backup.cipher_key -> FINN_BACKUP_CIPHER_KEY
-	v.AutomaticEnv()                                   // Заставляем Viper проверять ENV при вызове Get()
 	if err := v.BindEnv("backup.cipher_key"); err != nil {
 		log.Fatalf("❌ Config CRITICAL: Unable to bind backup.cipher_key: %v\n", err)
 	}
@@ -73,6 +75,8 @@ func LoadConfig(explicitPath string) *Config {
 	v.SetDefault("app.open_browser", true)
 	v.SetDefault("database.filename", "finn.db")
 	v.SetDefault("database.demo_filename", "finn-demo.db")
+	const anonymizeKey = "mcp.anonymize_account_names"
+	v.SetDefault(anonymizeKey, false)
 	v.SetDefault("backup.enabled", false)
 	v.SetDefault("backup.only_if_changed", true)
 	v.SetDefault("backup.interval_hours", 12)
@@ -91,6 +95,14 @@ func LoadConfig(explicitPath string) *Config {
 	} else {
 		log.Printf("ℹ️  Config: Loaded from %s\n", v.ConfigFileUsed())
 	}
+
+	// Pin anonymization to the file before enabling FINN_* overrides for other settings.
+	anonymize := v.Get(anonymizeKey)
+	if v.GetBool("mcp.account_aliases") { // Original YAML key.
+		anonymize = true
+	}
+	v.Set(anonymizeKey, anonymize)
+	v.AutomaticEnv()
 
 	// 3. Распаковываем всё в нашу структуру
 	var config Config

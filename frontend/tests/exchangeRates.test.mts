@@ -175,3 +175,7 @@ test('counts the calendar months a snapshot covers, including skipped ones', () 
   assert.equal(monthsBetween('2026-02', '2026-01'), -1);
   assert.equal(monthsBetween('', '2026-01'), 0);
 });
+
+test('leaves a missing reporting currency unquoted when the snapshot has a different reference', () => {
+  assert.deepEqual(normalizeRates({ USD: 1, RUB: 0.01 }, 'EUR'), { USD: 1, RUB: 0.01 });
+});

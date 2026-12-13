@@ -19,6 +19,14 @@ func executeCLI(t *testing.T, args ...string) (string, error) {
 	return output.String(), err
 }
 
+func TestMCPRejectsAnonymizationFlags(t *testing.T) {
+	for _, flag := range []string{"--anonymize-account-names", "--account-aliases"} {
+		if _, err := executeCLI(t, "mcp", flag, "--help"); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Errorf("expected %s to be rejected, got %v", flag, err)
+		}
+	}
+}
+
 func TestBackupGenerateKeyCommand(t *testing.T) {
 	output, err := executeCLI(t, "backup", "generate-key")
 	if err != nil {

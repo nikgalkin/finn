@@ -1,5 +1,4 @@
 import { API_URL, type FlowEntry } from '../types';
-import { sortFlowEntries, withFlowEntryDefaults } from './cashFlow';
 
 export async function readFlowError(response: Response, fallback = 'Cash Flow request failed.') {
   const payload = await response.json().catch(() => null) as { error?: string } | null;
@@ -12,6 +11,6 @@ export async function fetchFlowEntries({ showServerError = true } = {}): Promise
     const fallback = 'Could not load Cash Flow.';
     throw new Error(showServerError ? await readFlowError(response, fallback) : fallback);
   }
-  const entries = await response.json() as FlowEntry[] | null;
-  return sortFlowEntries((entries ?? []).map(withFlowEntryDefaults));
+  // GET /flows already returns complete rows ordered by month and ID, newest first.
+  return (await response.json()) ?? [];
 }

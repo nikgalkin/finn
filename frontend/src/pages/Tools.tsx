@@ -5,7 +5,7 @@ import {
   ArchiveRestore,
   ArrowLeft,
   ArrowLeftRight,
-  Coins,
+  ChartCandlestick,
   Database,
   Landmark,
   PackageOpen,
@@ -127,8 +127,8 @@ const CALCULATORS: ToolDefinition[] = [
   {
     id: 'purchase-prices',
     name: 'Average Purchase Price',
-    description: 'See average purchase prices, price history, and how much of each balance has a recorded price.',
-    icon: Coins,
+    description: 'See average purchase prices, price history, and balance coverage by organization or currency.',
+    icon: ChartCandlestick,
     accent: 'var(--accent)'
   },
   {

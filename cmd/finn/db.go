@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
 	appassets "finn"
+	"github.com/ncruces/go-sqlite3"
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
 func resolveDatabasePath(filename string) string {
+	if filepath.IsAbs(filename) {
+		return filename
+	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		log.Printf("⚠️  DB: Failed to detect home directory: %v\n", err)
@@ -49,6 +54,23 @@ func activeDatabasePath(cfg *Config, isDemo bool) string {
 		return resolveDatabasePath(cfg.Database.DemoFilename)
 	}
 	return resolveDatabasePath(cfg.Database.Filename)
+}
+
+func isolatedDemoDatabasePath(cfg *Config) (string, error) {
+	path, err := filepath.Abs(activeDatabasePath(cfg, true))
+	if err != nil {
+		return "", err
+	}
+	primary, err := filepath.Abs(activeDatabasePath(cfg, false))
+	if err != nil {
+		return "", err
+	}
+	demoFile, demoErr := os.Stat(path)
+	primaryFile, primaryErr := os.Stat(primary)
+	if path == primary || (demoErr == nil && primaryErr == nil && os.SameFile(demoFile, primaryFile)) {
+		return "", errors.New("the demo and primary database paths must refer to different files")
+	}
+	return path, nil
 }
 
 func initDB(cfg *Config, isDemo bool) *sql.DB {
@@ -221,7 +243,6 @@ func runMigrations(db *sql.DB) ([]appliedMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
 	seenVersions := make(map[int]string)
 	var applied []appliedMigration
@@ -250,9 +271,17 @@ func runMigrations(db *sql.DB) ([]appliedMigration, error) {
 		if err != nil {
 			return nil, err
 		}
-		tx, err := db.Begin()
+		tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
 		if err != nil {
 			return nil, err
+		}
+		if err := tx.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = ?", version).Scan(&alreadyApplied); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+		if alreadyApplied > 0 {
+			tx.Rollback()
+			continue
 		}
 		if _, err := tx.Exec(string(migrationSQL)); err != nil {
 			_ = tx.Rollback()
@@ -270,21 +299,43 @@ func runMigrations(db *sql.DB) ([]appliedMigration, error) {
 	return applied, nil
 }
 
-func handleForceDemoCleanup() {
-	homeDir, err := os.UserHomeDir()
+func resetDemoDatabase(cfg *Config) error {
+	path, err := isolatedDemoDatabasePath(cfg)
 	if err != nil {
-		homeDir = "."
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		// The usual demo initialization seeds a new database.
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect demo database: %w", err)
 	}
 
-	possiblePaths := []string{
-		filepath.Join(homeDir, ".finn", "finn-demo.db"),
-		filepath.Join(".", "finn-demo.db"),
+	dir, err := os.MkdirTemp("", "finn-demo-reset-")
+	if err != nil {
+		return fmt.Errorf("stage fresh demo database: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	freshPath := filepath.Join(dir, "demo.db")
+	fresh, err := sql.Open("sqlite3", freshPath)
+	if err != nil {
+		return fmt.Errorf("open fresh demo database: %w", err)
+	}
+	defer fresh.Close()
+	fresh.SetMaxOpenConns(1)
+	if _, err := runMigrations(fresh); err != nil {
+		return fmt.Errorf("prepare fresh demo schema: %w", err)
+	}
+	if err := seedDemo(fresh); err != nil {
+		return fmt.Errorf("seed fresh demo data: %w", err)
+	}
+	if err := fresh.Close(); err != nil {
+		return fmt.Errorf("close fresh demo database: %w", err)
 	}
 
-	for _, path := range possiblePaths {
-		if _, err := os.Stat(path); err == nil {
-			log.Printf("🔥 Force Demo: Erasing historical demo file: %s\n", path)
-			_ = os.Remove(path)
-		}
+	if err := replaceSQLiteDatabase(path, freshPath, sqlite3.OPEN_READWRITE, nil); err != nil {
+		return fmt.Errorf("reset demo database: %w", err)
 	}
+	log.Printf("✅ Demo database reset from sample data: %s\n", path)
+	return nil
 }

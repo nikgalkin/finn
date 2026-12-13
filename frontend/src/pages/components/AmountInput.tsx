@@ -7,8 +7,10 @@ type AmountInputProps = {
   value: number | string;
   onChange: (value: number | string) => void;
   maximumFractionDigits?: number;
+  placeholder?: string;
   required?: boolean;
   ariaLabel?: string;
+  ariaInvalid?: boolean;
   id?: string;
   name?: string;
   navigationGroup?: string;
@@ -73,8 +75,10 @@ export function AmountInput({
   value,
   onChange,
   maximumFractionDigits = 2,
+  placeholder = '0',
   required = false,
   ariaLabel = 'Amount',
+  ariaInvalid = false,
   id,
   name,
   navigationGroup
@@ -208,10 +212,10 @@ export function AmountInput({
       className="input"
       data-amount-navigation={navigationGroup}
       aria-label={ariaLabel}
-      aria-invalid={invalid || undefined}
+      aria-invalid={invalid || ariaInvalid || undefined}
       title={exactAmountTitle(value, maximumFractionDigits) || undefined}
       value={draft}
-      placeholder="0"
+      placeholder={placeholder}
       required={required}
       onMouseDown={handleMouseDown}
       onFocus={event => {

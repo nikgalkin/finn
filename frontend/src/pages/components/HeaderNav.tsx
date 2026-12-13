@@ -3,7 +3,6 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   ArrowDownUp,
   BarChart3,
-  Bot,
   Keyboard,
   MessageSquare,
   MoreHorizontal,
@@ -22,7 +21,6 @@ type NavDestination = {
 
 /** Places inside your data. Always on the bar. */
 const BAR_DESTINATIONS: NavDestination[] = [
-  { route: '/assistant', label: 'Assistant', icon: Bot, hotkey: 'A' },
   { route: '/flow', label: 'Flow', icon: ArrowDownUp, hotkey: 'W' },
   { route: '/graphs', label: 'Graphs', icon: BarChart3, hotkey: 'G' },
   { route: '/feed', label: 'Feed', icon: MessageSquare, hotkey: 'F' }

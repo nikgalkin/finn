@@ -6,6 +6,12 @@ Enable Cash Flow in **Settings** when you want to record incoming, outgoing, and
 
 A movement can also carry a balance tag of its own. Leave it on **Auto** to derive the tag from the balances of the chosen account; pick a tag when that guess is wrong, when the account holds several tags at once, or when the money belongs to a tag you cannot express through an account. Movements that reach neither a tag nor a known account are reported as a separate reconciliation line in Portfolio Analytics rather than counted as somebody's earnings.
 
+## How Cash Flow relates to snapshots
+
+A snapshot records the balances you enter. Cash Flow records movements that help explain the difference between snapshots. Adding, editing, importing or deleting a movement leaves saved balances and drafts unchanged. Finn never uses journal entries to prefill a new snapshot.
+
+You can record movements for any month, even if you have no snapshot for it. The **Cash Flow** shortcut in the snapshot editor opens the journal for that month. Saving there updates the journal immediately, even if you later discard the snapshot draft.
+
 ## Estimated earnings by tag
 
 Set **Settings → Cash Flow → Snapshot timing** to match your month labels. With **Start of month**, a November snapshot uses October movements, suitable for balances recorded on November 1–3. **End of month** matches it with November movements. The setting applies to **What changed the balance**, estimated portfolio earnings, and earnings and spending by tag. If snapshots skip a month, these calculations include all Cash Flow months in the interval. Monthly Cash Flow charts follow the journal's calendar months.

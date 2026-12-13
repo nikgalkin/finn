@@ -399,13 +399,49 @@ winner.
 
 ### Average Purchase Price
 
-Choose an organization and a price currency. The table compares weighted purchase prices with the
-latest snapshot rates and shows how much of each current balance has a recorded cost. Unrealized
-gains and losses apply to that portion of the balance.
+Choose how to group current balances. **Price currency** defaults to **Auto**.
+
+- **Organization** shows assets in one organization. The organization appears when at least one
+  current holding includes a purchase made there.
+- **Currency** combines one asset across all organizations, including wallets that only received
+  transfers. Choose the asset under **Asset currency**.
+
+**Auto** picks the currency you spent the most in for the selected group across the full
+Cash Flow history through the latest snapshot month.
+For example, **Auto (RUB)** means the table, chart, and P/L use RUB. Pick any currency directly
+to keep it fixed as you switch groups.
+
+Finn compares the amounts paid in Cash Flow using your base currency and each purchase month's
+snapshot rates. USD and USDT count together as USD. Same-currency transfers add no spending.
+If you paid in just one currency, Finn can select it without a conversion rate. For mixed payments
+Finn skips purchases it cannot convert and shows a note. When no purchases can be compared,
+**Auto** uses your base currency.
+
+In both views, transfers in the same currency carry the original purchase cost to the receiving
+account without counting another purchase. Finn limits the units with a known cost to the actual
+balance in each account. The weighted average and unrealized P/L use only those units.
+
+Under **Rate source**, switch from **Snapshot** to **Latest** to fetch current rates.
+Select **Latest** again to refresh them. You can also type a rate directly in the
+**Comparison rate** column. Follow the currency order shown in the row. For example, if the row
+shows 1 USD in UZS, enter the number of UZS per dollar. The rate field accepts the same
+expressions as other amount fields. Type `12k + 500` and press Enter to get `12 500`.
+The percentage and unrealized P/L update as you type. Editing a rate for an asset with a recorded
+purchase price also switches the chart to that asset.
+
+The chart shows a fetched or custom rate as a separate **Latest** or **Custom** point on the right.
+A dashed line connects it to the last snapshot when that snapshot has a rate. The average purchase
+price and all recorded rates stay unchanged. Resetting to the snapshot removes the extra point.
+
+**Latest** keeps custom rates and uses snapshot rates for missing quotes when available.
+Click the × beside **Custom** to remove one override. Select **Snapshot** to clear all overrides
+and discard fetched rates, even during a refresh. Changing the grouping, selection, or price
+currency also resets the comparison, as does closing the tool.
 
 Select an asset to trace the purchases and transfers that contributed to its cost. Each month links
-to Cash Flow. Hover over a purchase marker to see the amount acquired and the total spent in the
-selected price currency for that month.
+to Cash Flow. Opening or closing a breakdown for an asset without a recorded purchase price keeps
+the current chart visible. Hover over a purchase marker to see the amount acquired and the total
+spent in the selected price currency for that month.
 
 ### Deposit Comparator
 

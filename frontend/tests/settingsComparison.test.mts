@@ -8,7 +8,6 @@ const saved: AppSettings = {
   currencies: ['RUB'],
   cashFlow: {
     enabled: true,
-    applyToSnapshot: true,
     sources: [],
     taxRates: {},
     categories: []
@@ -23,8 +22,7 @@ test('saved organization color stays clean when the settings update reorders fie
       enabled: true,
       sources: [],
       taxRates: {},
-      categories: [],
-      applyToSnapshot: true
+      categories: []
     }
   };
   assert.notEqual(JSON.stringify(refreshed), JSON.stringify(saved));

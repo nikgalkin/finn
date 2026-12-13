@@ -11,6 +11,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestCashFlowSaveLeavesSnapshotUnchanged(t *testing.T) {
+	_, db := newSnapshotCommentTestRouter(t)
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+	const path = "/api/snapshots/2026-08"
+	before := toolsRequest(t, router, http.MethodGet, path, nil)
+	saved := toolsRequest(t, router, http.MethodPut, "/api/flows/months/2026-08", gin.H{
+		"expectedEntries": []FlowEntry{},
+		"entries":         []gin.H{{"account": "Bank", "tag": "cash", "direction": "in", "counterparty": "Employer", "currency": "USD", "amount": 25}},
+	})
+	if saved.Code != http.StatusOK || strings.Contains(saved.Body.String(), "snapshotDelta") {
+		t.Fatalf("unexpected journal response: %d %s", saved.Code, saved.Body)
+	}
+	patch := toolsRequest(t, router, http.MethodPatch, path+"/balances", gin.H{})
+	if patch.Code != http.StatusNotFound {
+		t.Fatalf("obsolete balance endpoint still registered: %d", patch.Code)
+	}
+	after := toolsRequest(t, router, http.MethodGet, path, nil)
+	if before.Code != http.StatusOK || after.Code != http.StatusOK || after.Body.String() != before.Body.String() {
+		t.Fatalf("snapshot changed: %s -> %s", before.Body, after.Body)
+	}
+}
+
 func TestSnapshotSaveRejectsStaleDraft(t *testing.T) {
 	_, db := newSnapshotCommentTestRouter(t)
 	router := gin.New()
@@ -31,12 +54,12 @@ func TestSnapshotSaveRejectsStaleDraft(t *testing.T) {
 	}
 
 	before, revision := read()
-	patched := toolsRequest(t, router, http.MethodPatch, path+"/balances", gin.H{
-		"snapshotID": 1, "expectedData": before,
-		"amounts": []gin.H{{"organizationIndex": 0, "balanceIndex": 0, "amount": 125}},
+	updated := toolsRequest(t, router, http.MethodPut, path, gin.H{
+		"month": "2026-08", "expectedRevision": revision,
+		"data": strings.Replace(before, `"amount":100`, `"amount":125`, 1),
 	})
-	if patched.Code != http.StatusOK {
-		t.Fatalf("balance update = %d: %s", patched.Code, patched.Body)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("concurrent edit = %d: %s", updated.Code, updated.Body)
 	}
 
 	body := gin.H{
@@ -212,7 +235,6 @@ func TestAPIRejectsForeignOrigins(t *testing.T) {
 		{method: http.MethodGet, path: "/api/settings"},
 		{method: http.MethodGet, path: "/api/rates"},
 		{method: http.MethodGet, path: "/api/flows"},
-		{method: http.MethodGet, path: "/api/ai/status"},
 		{method: http.MethodGet, path: "/api/version"},
 	}
 

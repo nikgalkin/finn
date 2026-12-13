@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateNetExternalFlow, calculateTaggedCapitalReturns, summarizeTaggedCapitalReturns } from '../src/lib/finance.ts';
-import { cashFlowBetweenSnapshots } from '../src/lib/cashFlow.ts';
+import { readFileSync } from 'node:fs';
+import { calculateFlowDecomposition, calculateNetExternalFlow, calculateTotals, normalizeSnapshotRates, calculateTaggedCapitalReturns, summarizeTaggedCapitalReturns } from '../src/lib/finance.ts';
+import { cashFlowBetweenSnapshots, groupFlowsByMonth } from '../src/lib/cashFlow.ts';
 import { buildSnapshotBreakdown } from '../src/lib/snapshotBreakdown.ts';
 import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
 
@@ -288,7 +289,7 @@ test('a prior-month transfer is a contribution in start-of-month snapshots, not 
   const journal = [externalFlow(75000000, { month: '2026-10', entryType: 'transfer', currency: 'UZS', tag: 'deposit',
     toAccount: 'Anorbank', toTag: 'deposit', toCurrency: 'UZS', toAmount: 75000000 })];
   const result = calculateTaggedCapitalReturns(current, previous,
-    cashFlowBetweenSnapshots(journal, previous.month, current.month, 'start').entries, 'RUB').returns[0];
+    cashFlowBetweenSnapshots(groupFlowsByMonth(journal), previous.month, current.month, 'start').entries, 'RUB').returns[0];
   assert.equal(result.details.find(detail => detail.account === 'Anorbank')!.result, 1000000);
   assert.equal(result.assignedFlow, 0);
   assert.equal(result.result, 17500);
@@ -303,8 +304,9 @@ test('portfolio external flow uses the snapshot window and closing rates across 
     externalFlow(2_000, { month: '2026-12' })
   ];
   const rates = { RUB: 1, USD: 90 };
-  const start = cashFlowBetweenSnapshots(journal, '2026-10', '2026-12', 'start');
-  const end = cashFlowBetweenSnapshots(journal, '2026-10', '2026-12', 'end');
+  const byMonth = groupFlowsByMonth(journal);
+  const start = cashFlowBetweenSnapshots(byMonth, '2026-10', '2026-12', 'start');
+  const end = cashFlowBetweenSnapshots(byMonth, '2026-10', '2026-12', 'end');
   assert.deepEqual(start.period, { fromMonth: '2026-10', toMonth: '2026-11' });
   assert.equal(calculateNetExternalFlow(start.entries, rates, 'RUB'), 7_600);
   assert.equal(calculateNetExternalFlow(end.entries, rates, 'RUB'), 1_500);
@@ -477,3 +479,24 @@ test('never classifies untagged money, even when it is listed as non-yielding', 
   assert.equal(result.returns[0].kind, 'unknown');
   assert.equal(result.returns[0].result, -300);
 });
+
+const changes = JSON.parse(readFileSync(new URL('../../testdata/snapshot-changes.json', import.meta.url), 'utf8'));
+for (const example of changes) {
+  test(example.name, () => {
+    const { base, total, balanceChange, fxChange, missingCurrency, missingIn } = example;
+    const previous = normalizeSnapshotRates({ id: 1, month: '2028-01', data: example.previous }, base);
+    const current = normalizeSnapshotRates({ id: 2, month: '2028-02', data: example.current }, base);
+    assert.equal(calculateTotals(current, base).totalBase, total);
+    const change = calculateFlowDecomposition(current, previous, base);
+    if (missingCurrency) {
+      const month = missingIn === 'current' ? current.month : previous.month;
+      assert.deepEqual(change, {
+        organicDelta: null, fxImpactDelta: null, missingRate: `${missingCurrency}/${base} (${month})`
+      });
+    } else {
+      assert.ok(change.organicDelta !== null);
+      assert.ok(Math.abs(change.organicDelta - balanceChange) < 1e-8);
+      assert.ok(Math.abs(change.fxImpactDelta - fxChange) < 1e-8);
+    }
+  });
+}

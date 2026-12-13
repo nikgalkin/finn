@@ -29,7 +29,7 @@ function mergeMovement(before: FlowPeriodDraft, mine: FlowPeriodDraft, saved: Fl
   const baseline = comparable(before);
   const localValues = comparable(mine);
   const savedValues = comparable(saved);
-  const localChoice = { ...saved, reviewRecovered: mine.reviewRecovered };
+  const localChoice = { ...saved };
   const savedChoice = { ...localChoice };
   const fieldGroups = mine.entryType === before.entryType && saved.entryType === before.entryType
     ? unchangedTypeGroups
@@ -110,8 +110,8 @@ export function mergeFlowPeriodDrafts(
         if (submittedMatch && (!match || !equalFields(savedValues, comparable(match), allFields))) {
           items.push({ conflict: {
             id,
-            mine: match && { ...match, id, reviewRecovered: true },
-            saved: { ...saved, reviewRecovered: true }
+            mine: match && { ...match, id },
+            saved
           } });
         } else if (match) {
           items.push({ conflict: { id, saved, matchingNew: match } });
@@ -168,9 +168,9 @@ export function resolveFlowPeriodMerge(items: readonly MergeItem[], choices: Flo
       const target = unconfirmed.candidates.find(candidate => candidate.id === choice);
       if (!target) return null;
       const { localChoice } = mergeMovement(unconfirmed.submitted, mine, target);
-      linked.set(choice, { ...localChoice, reviewRecovered: true });
+      linked.set(choice, localChoice);
     } else if (matchingNew && saved) {
-      drafts.push(choice === 'saved' ? { ...saved, reviewRecovered: true } : saved);
+      drafts.push(saved);
       if (choice === 'mine') drafts.push(matchingNew);
     } else {
       const selected = item.conflict[choice];
