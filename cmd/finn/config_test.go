@@ -70,6 +70,32 @@ func TestLoadConfigAppliesDefaultsToAnExplicitPath(t *testing.T) {
 	}
 }
 
+func TestLoadConfigMCPAccountNameAnonymization(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, env, legacyEnv string
+		want                       bool
+	}{
+		{"default", "{}", "", "", false},
+		{"config", "anonymize_account_names: true", "", "", true},
+		{"environment alone", "{}", "true", "", false},
+		{"environment cannot enable", "anonymize_account_names: false", "true", "true", false},
+		{"environment cannot disable", "anonymize_account_names: true", "false", "false", true},
+		{"original config", "account_aliases: true", "", "", true},
+		{"original environment", "{}", "", "true", false},
+		{"original config ignores environment", "account_aliases: true", "", "false", true},
+		{"original config still enabled", "anonymize_account_names: false\n  account_aliases: true", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FINN_MCP_ANONYMIZE_ACCOUNT_NAMES", tc.env)
+			t.Setenv("FINN_MCP_ACCOUNT_ALIASES", tc.legacyEnv)
+			cfg := LoadConfig(writeTestConfig(t, "mcp:\n  "+tc.yaml+"\n"))
+			if cfg.MCP.AnonymizeAccountNames != tc.want {
+				t.Fatalf("anonymize_account_names = %t, want %t", cfg.MCP.AnonymizeAccountNames, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadConfigExpandsHomeInTargetPaths(t *testing.T) {
 	t.Setenv("HOME", "/tmp/finn-home")
 	cfg := LoadConfig(writeTestConfig(t, `

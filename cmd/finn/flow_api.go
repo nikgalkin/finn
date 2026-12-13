@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -63,9 +65,11 @@ func scanFlowEntry(row interface{ Scan(...any) error }) (FlowEntry, error) {
 	return entry, err
 }
 
-func readFlowEntries(ctx context.Context, db interface {
+type flowEntryReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, clause string, args ...any) ([]FlowEntry, error) {
+}
+
+func readFlowEntries(ctx context.Context, db flowEntryReader, clause string, args ...any) ([]FlowEntry, error) {
 	rows, err := db.QueryContext(ctx, "SELECT id, "+flowEntryColumns+" FROM flow_entries "+clause, args...)
 	if err != nil {
 		return nil, err
@@ -121,7 +125,7 @@ func updateFlowEntry(ctx context.Context, db flowEntryWriter, entry FlowEntry) (
 		append(entry.values(), entry.ID)...)
 }
 
-func normalizeFlowEntryRequest(request FlowEntryRequest) (FlowEntryRequest, string) {
+func (request FlowEntryRequest) cleaned() FlowEntryRequest {
 	request.Month = strings.TrimSpace(request.Month)
 	request.EntryType = strings.TrimSpace(strings.ToLower(request.EntryType))
 	request.Direction = strings.TrimSpace(strings.ToLower(request.Direction))
@@ -138,6 +142,14 @@ func normalizeFlowEntryRequest(request FlowEntryRequest) (FlowEntryRequest, stri
 		request.EntryType = "external"
 	}
 
+	return request
+}
+
+func normalizeFlowEntryRequest(request FlowEntryRequest) (FlowEntryRequest, string) {
+	return request.cleaned().validate()
+}
+
+func (request FlowEntryRequest) validate() (FlowEntryRequest, string) {
 	if !flowMonthPattern.MatchString(request.Month) {
 		return request, "month must use YYYY-MM format"
 	}
@@ -187,6 +199,121 @@ func normalizeFlowEntryRequest(request FlowEntryRequest) (FlowEntryRequest, stri
 	request.ToCurrency = ""
 	request.ToAmount = 0
 	return request, ""
+}
+
+func normalizeFlowImport(entries []FlowEntryRequest) ([]FlowEntryRequest, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("import must contain at least one entry")
+	}
+	if len(entries) > 5000 {
+		return nil, errors.New("import cannot contain more than 5000 entries")
+	}
+	normalizedEntries := make([]FlowEntryRequest, 0, len(entries))
+	for index, entry := range entries {
+		normalized, validationError := normalizeFlowEntryRequest(entry)
+		if validationError != "" {
+			return nil, fmt.Errorf("row %d: %s", index+2, validationError)
+		}
+		normalizedEntries = append(normalizedEntries, normalized)
+	}
+	return normalizedEntries, nil
+}
+
+// Matches refer to an existing journal ID or to an earlier row in the same batch.
+type flowMatch struct {
+	EntryID       int64  `json:"entryId,omitempty"`
+	PreviousRow   int    `json:"previousRow,omitempty"`
+	DifferentTags bool   `json:"differentTags,omitempty"`
+	Tag           string `json:"tag,omitempty"`
+	ToTag         string `json:"toTag,omitempty"`
+}
+
+func (m flowMatch) duplicate() bool {
+	return !m.DifferentTags && (m.EntryID != 0 || m.PreviousRow != 0)
+}
+
+func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntryRequest, includeHints bool) ([]flowMatch, error) {
+	months := make(map[string]bool)
+	var args []any
+	var placeholders []string
+	for _, entry := range entries {
+		if !months[entry.Month] {
+			args = append(args, entry.Month)
+			placeholders = append(placeholders, "?")
+			months[entry.Month] = true
+		}
+	}
+	existing, err := readFlowEntries(ctx, db, "WHERE month IN ("+strings.Join(placeholders, ",")+") ORDER BY id", args...)
+	if err != nil {
+		return nil, err
+	}
+
+	exact := make(map[FlowEntryRequest]flowMatch)
+	byMovement := make(map[FlowEntryRequest]flowMatch)
+	remember := func(entry FlowEntryRequest, match flowMatch) {
+		exact[entry] = match
+		if includeHints {
+			match.Tag, match.ToTag = entry.Tag, entry.ToTag
+			match.DifferentTags = true
+			entry.Tag, entry.ToTag = "", ""
+			byMovement[entry] = match
+		}
+	}
+	for _, row := range existing {
+		if entry, issue := normalizeFlowEntryRequest(row.FlowEntryRequest); issue == "" {
+			remember(entry, flowMatch{EntryID: row.ID})
+		}
+	}
+	matches := make([]flowMatch, len(entries))
+	for i, entry := range entries {
+		match := exact[entry]
+		// Older MCP versions multiplied floats directly. Check the adjacent
+		// floats for the received amount without rounding crypto to cents.
+		if includeHints && !match.duplicate() && entry.EntryType == "transfer" {
+			key := entry
+			for _, toward := range []float64{0, math.Inf(1)} {
+				key.ToAmount = math.Nextafter(entry.ToAmount, toward)
+				if match = exact[key]; match.duplicate() {
+					break
+				}
+			}
+		}
+		if !match.duplicate() {
+			key := entry
+			key.Tag, key.ToTag = "", ""
+			match = byMovement[key]
+			remember(entry, flowMatch{PreviousRow: i + 1})
+		}
+		matches[i] = match
+	}
+	return matches, nil
+}
+
+func importFlowEntries(ctx context.Context, db *sql.DB, entries []FlowEntryRequest, allowDuplicates bool) (FlowImportResult, error) {
+	var result FlowImportResult
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	var matches []flowMatch
+	if !allowDuplicates {
+		matches, err = findFlowMatches(ctx, tx, entries, false)
+		if err != nil {
+			return result, err
+		}
+	}
+	for i, entry := range entries {
+		if !allowDuplicates && matches[i].duplicate() {
+			result.Skipped++
+			continue
+		}
+		if _, err := insertFlowEntry(ctx, tx, entry); err != nil {
+			return FlowImportResult{}, err
+		}
+		result.Imported++
+	}
+	return result, tx.Commit()
 }
 
 func flowEntryID(c *gin.Context) (int64, bool) {
@@ -239,66 +366,13 @@ func setupFlowAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid Cash Flow import"})
 			return
 		}
-		if len(importRequest.Entries) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "import must contain at least one entry"})
-			return
-		}
-		if len(importRequest.Entries) > 5000 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "import cannot contain more than 5000 entries"})
-			return
-		}
-
-		normalizedEntries := make([]FlowEntryRequest, 0, len(importRequest.Entries))
-		for index, entry := range importRequest.Entries {
-			normalized, validationError := normalizeFlowEntryRequest(entry)
-			if validationError != "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "row " + strconv.Itoa(index+2) + ": " + validationError})
-				return
-			}
-			normalizedEntries = append(normalizedEntries, normalized)
-		}
-
-		ctx := c.Request.Context()
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+		entries, err := normalizeFlowImport(importRequest.Entries)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		defer tx.Rollback()
-		existingKeys := make(map[FlowEntryRequest]struct{})
-		if !importRequest.AllowDuplicates {
-			entries, err := readFlowEntries(ctx, tx, "")
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			for _, entry := range entries {
-				normalized, validationError := normalizeFlowEntryRequest(entry.FlowEntryRequest)
-				if validationError == "" {
-					existingKeys[normalized] = struct{}{}
-				}
-			}
-		}
-
-		result := FlowImportResult{}
-		for _, entry := range normalizedEntries {
-			if !importRequest.AllowDuplicates {
-				if _, exists := existingKeys[entry]; exists {
-					result.Skipped++
-					continue
-				}
-			}
-			if _, err := insertFlowEntry(ctx, tx, entry); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			if !importRequest.AllowDuplicates {
-				existingKeys[entry] = struct{}{}
-			}
-			result.Imported++
-		}
-
-		if err := tx.Commit(); err != nil {
+		result, err := importFlowEntries(c.Request.Context(), db, entries, importRequest.AllowDuplicates)
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}

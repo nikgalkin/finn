@@ -6,7 +6,6 @@ import type { AppSettings, FlowEntry } from '../../types';
 import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
-import { newFlowSnapshotChanges, type FlowSnapshotChange, type FlowSnapshotReviewState } from '../../lib/flowSnapshot';
 import { fetchFlowEntries, readFlowError } from '../../lib/flowApi';
 import { AmountFieldHelp, AmountInput } from './AmountInput';
 import { AppSelect, type AppSelectOption } from './AppSelect';
@@ -17,7 +16,6 @@ import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useCloseOnEscape } from '../../hooks/useCloseOnEscape';
 import { CommentModal } from './SnapshotCommentModal';
 import { formatFlowNumber, formatMonth } from '../../lib/format';
-import { FlowSnapshotReview, type FlowSnapshotDraft } from './FlowSnapshotReview';
 import { TransferAmountWarning } from './TransferAmountWarning';
 
 type FlowPeriodModalProps = {
@@ -30,9 +28,7 @@ type FlowPeriodModalProps = {
   appendBlank?: boolean;
   focusEntryID?: number;
   copyPreviousEntries?: FlowPeriodSeed[];
-  snapshotDraft?: FlowSnapshotDraft;
   onEntriesChange: (update: FlowJournalUpdate) => void;
-  onSnapshotBalancesSaved?: () => void;
   onMonthChange?: (month: string, seedEntries?: FlowPeriodSeed[]) => void;
   onClose: () => void;
 };
@@ -142,9 +138,7 @@ export function FlowPeriodModal({
   appendBlank = false,
   focusEntryID,
   copyPreviousEntries,
-  snapshotDraft,
   onEntriesChange,
-  onSnapshotBalancesSaved,
   onMonthChange,
   onClose
 }: FlowPeriodModalProps) {
@@ -152,9 +146,7 @@ export function FlowPeriodModal({
   const defaultCurrency = settings.baseCurrency || settings.currencies[0] || 'RUB';
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<{ message: string; conflict?: boolean }>();
-  const [snapshotReview, setSnapshotReview] = useState<FlowSnapshotReviewState>();
   const conflict = saveError?.conflict;
-  const snapshotChanges = snapshotReview?.reviewing ? snapshotReview.changes : undefined;
   const [drafts, setDrafts] = useState<FlowPeriodDraft[]>(() => {
     const initial = [
       ...entries.map(flowEntryToPeriodDraft),
@@ -230,16 +222,6 @@ export function FlowPeriodModal({
     onClose();
   };
 
-  const backFromSnapshot = (changes: FlowSnapshotChange[], targetMonth: string) => {
-    const savedDrafts = entries.map(flowEntryToPeriodDraft);
-    expectedEntries.current = entries;
-    initialDrafts.current = JSON.stringify(savedDrafts);
-    setDrafts(savedDrafts);
-    setValidationError('');
-    setSnapshotReview({ changes, targetMonth, reviewing: false });
-    requestAnimationFrame(() => document.getElementById('cash-flow-period-title')?.focus());
-  };
-
   const applyRebase = (latest: FlowEntry[], merged: FlowPeriodDraft[]) => {
     expectedEntries.current = latest;
     const unsavedIDs = new Set(merged.filter(draft => draft.id === undefined).map(draft => draft.clientID));
@@ -286,7 +268,7 @@ export function FlowPeriodModal({
 
   useBodyScrollLock();
   useCloseOnEscape(requestClose, {
-    enabled: !commentEditor && !snapshotChanges,
+    enabled: !commentEditor,
     capture: false,
     preventDefault: focusEntryID !== undefined,
     stopPropagation: false,
@@ -314,7 +296,7 @@ export function FlowPeriodModal({
 
   const copyDraft = (draft: FlowPeriodDraft) => {
     if (saving) return;
-    const { id: _id, reviewRecovered: _reviewRecovered, ...values } = draft;
+    const { id: _id, ...values } = draft;
     const copy = { ...values, clientID: draftID() };
     pendingScrollToDraft.current = copy.clientID;
     setDrafts(current => current.flatMap(item => item.clientID === draft.clientID ? [item, copy] : [item]));
@@ -354,7 +336,7 @@ export function FlowPeriodModal({
     if (dirty && !window.confirm('Switch month and discard unsaved changes?')) {
       return false;
     }
-    onMonthChange(nextMonth, snapshotReview ? undefined : seedEntries);
+    onMonthChange(nextMonth, seedEntries);
     return true;
   };
 
@@ -364,7 +346,7 @@ export function FlowPeriodModal({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || snapshotChanges || conflict || loadingLatest || recovery) return;
+    if (saving || conflict || loadingLatest || recovery) return;
     const invalidIndex = drafts.findIndex(draft => {
       const amount = Number(draft.amount);
       const taxRate = Number(draft.taxRate);
@@ -401,13 +383,8 @@ export function FlowPeriodModal({
         return;
       }
       const saved = await response.json() as FlowEntry[];
-      unconfirmedDrafts.current = [];
-      const changes = settings.cashFlow?.enabled === true && settings.cashFlow.applyToSnapshot !== false
-        ? newFlowSnapshotChanges(saved, drafts, snapshotReview?.changes)
-        : [];
       onEntriesChange({ entries: saved, month });
-      if (changes.length) setSnapshotReview({ changes, targetMonth: snapshotReview?.targetMonth, reviewing: true });
-      else onClose();
+      onClose();
     } catch {
       recoverUnconfirmedSave();
     } finally {
@@ -442,12 +419,12 @@ export function FlowPeriodModal({
                 commitMonthInput(event.currentTarget);
               }}
               disabled={saving || !onMonthChange}
-              title={onMonthChange || focusEntryID ? undefined : 'This month is linked to the snapshot period.'}
+              title={onMonthChange || focusEntryID ? undefined : 'Showing the journal for the selected month.'}
             />
           </div>
           <div className="cash-flow-period-header-info">
-            <h3 id="cash-flow-period-title" tabIndex={-1}>Cash Flow · {formatMonth(month)}</h3>
-            <p>Edit all movements for this month, then save the period once.</p>
+            <h3 id="cash-flow-period-title">Cash Flow · {formatMonth(month)}</h3>
+            <p>Save all movements for this month together. Snapshot balances stay unchanged.</p>
           </div>
           <div className="cash-flow-period-header-actions">
             <button type="button" className="btn cash-flow-icon-button" onClick={requestClose} disabled={saving} title="Close"><X size={18} /></button>
@@ -671,8 +648,7 @@ export function FlowPeriodModal({
                 const options = matchingNew
                   ? ([['mine', 'Keep both movements', matchingNew], ['saved', 'Use the saved movement', saved]] as const)
                   : ([['mine', 'My changes', mine], ['saved', 'Saved changes', saved]] as const);
-                const title = matchingNew ? 'A saved movement matches your new draft'
-                  : saved?.reviewRecovered ? `Review movement #${id} from an unconfirmed save` : `Movement #${id}`;
+                const title = matchingNew ? 'A saved movement matches your new draft' : `Movement #${id}`;
                 return (
                   <fieldset key={id} className="mb-4">
                     <legend>{title}</legend>
@@ -707,26 +683,16 @@ export function FlowPeriodModal({
 
   const modal = (
     <div className="cash-flow-modal-backdrop" data-hotkeys-guard="true" onMouseDown={event => {
-      if (!snapshotChanges && event.target === event.currentTarget) requestClose();
+      if (event.target === event.currentTarget) requestClose();
     }}>
       <form
-        className={snapshotChanges ? 'glass-panel cash-flow-import-modal flow-snapshot-modal' : 'glass-panel cash-flow-period-modal'}
+        className="glass-panel cash-flow-period-modal"
         role="dialog"
         aria-modal="true"
-        aria-labelledby={snapshotChanges ? 'flow-snapshot-title' : recovery || loadingLatest ? 'cash-flow-period-recovery-title' : 'cash-flow-period-title'}
+        aria-labelledby={recovery || loadingLatest ? 'cash-flow-period-recovery-title' : 'cash-flow-period-title'}
         onSubmit={submit}
       >
-        {snapshotChanges ? (
-          <FlowSnapshotReview
-            changes={snapshotChanges}
-            flowMonth={month}
-            initialTargetMonth={snapshotReview?.targetMonth}
-            draft={snapshotDraft}
-            onBack={backFromSnapshot}
-            onSnapshotBalancesSaved={onSnapshotBalancesSaved}
-            onClose={onClose}
-          />
-        ) : recovery || loadingLatest ? renderRecovery() : renderEditor()}
+        {recovery || loadingLatest ? renderRecovery() : renderEditor()}
       </form>
     </div>
   );
@@ -734,7 +700,7 @@ export function FlowPeriodModal({
   return (
     <>
       {createPortal(modal, document.body)}
-      {commentEditor && !snapshotChanges && (
+      {commentEditor && (
         <CommentModal
           title="Movement comment"
           description="Enter saves · Shift+Enter adds a new line · Esc closes"

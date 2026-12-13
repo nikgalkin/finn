@@ -6,7 +6,8 @@ import type { AssetPurchasePrice, PurchasePriceMovement } from '../../../lib/pur
 
 type PurchasePriceBreakdownProps = {
   asset: AssetPurchasePrice;
-  organization: string;
+  chartCurrency?: string;
+  groupName: string;
   quoteCurrency: string;
   movements: readonly PurchasePriceMovement[];
   onNavigate: () => void;
@@ -45,7 +46,7 @@ function SourceTable({ rows, title, movementLabel, assetCurrency, quoteCurrency,
                 </td>
                 <td>
                   {formatFullFlowAmount(entry.amount, entry.currency)} → {formatFullFlowAmount(entry.toAmount, entry.toCurrency)}
-                  <small>{entry.account === entry.toAccount ? entry.toAccount : `${entry.account} → ${entry.toAccount}`}</small>
+                  <small>{entry.account === entry.toAccount ? entry.account : `${entry.account} → ${entry.toAccount}`}</small>
                   {entry.comment && <small>{entry.comment}</small>}
                 </td>
                 <td>{formatFullFlowAmount(quantity, assetCurrency)}</td>
@@ -59,10 +60,10 @@ function SourceTable({ rows, title, movementLabel, assetCurrency, quoteCurrency,
   );
 }
 
-export function PurchasePriceBreakdown({ asset, organization, quoteCurrency, movements, onNavigate }: PurchasePriceBreakdownProps) {
+export function PurchasePriceBreakdown({ asset, chartCurrency, groupName, quoteCurrency, movements, onNavigate }: PurchasePriceBreakdownProps) {
   const { purchases, transfers } = useMemo(
-    () => buildPurchasePriceBreakdown(organization, asset, movements),
-    [organization, asset, movements]
+    () => buildPurchasePriceBreakdown(groupName, asset, movements),
+    [groupName, asset, movements]
   );
   const { currency, balance, pricedQuantity } = asset;
 
@@ -73,6 +74,11 @@ export function PurchasePriceBreakdown({ asset, organization, quoteCurrency, mov
         <strong>{formatFullFlowAmount(pricedQuantity, currency)} of {formatFullFlowAmount(balance, currency)} with a recorded price</strong>
         <span>{formatFullFlowAmount(balance - pricedQuantity, currency)} without a recorded price</span>
       </p>
+      {asset.averagePrice === null && chartCurrency && (
+        <p className="purchase-price-note" role="status">
+          No purchase price is available for {currency} in {quoteCurrency}. The chart still shows {chartCurrency}.
+        </p>
+      )}
       {purchases.length > 0 && (
         <SourceTable
           rows={purchases} title="Original purchases" movementLabel="Exchange"

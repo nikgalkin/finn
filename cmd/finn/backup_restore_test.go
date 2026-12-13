@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/vfs"
 )
 
 func backupFileIn(t *testing.T, dir string) string {
@@ -68,11 +71,20 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
+			if err := RunRestoreJob(cfg, backupPath); err == nil || !strings.Contains(err.Error(), "database is in use") {
+				t.Fatalf("restore with an open WAL connection = %v, want database in use", err)
+			}
+			var monthBeforeRestore string
+			if err := db.QueryRow("SELECT month FROM snapshots").Scan(&monthBeforeRestore); err != nil || monthBeforeRestore != "2026-02" {
+				t.Fatalf("failed restore changed the online database: month=%q, err=%v", monthBeforeRestore, err)
+			}
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
 
-			RunRestoreJob(cfg, backupPath)
+			if err := RunRestoreJob(cfg, backupPath); err != nil {
+				t.Fatal(err)
+			}
 
 			restored := initDB(cfg, false)
 			t.Cleanup(func() { restored.Close() })
@@ -133,7 +145,9 @@ func TestRestoreKeepsAnEmergencyCopyOfTheReplacedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	RunRestoreJob(cfg, backupFileIn(t, targetDir))
+	if err := RunRestoreJob(cfg, backupFileIn(t, targetDir)); err != nil {
+		t.Fatal(err)
+	}
 
 	entries, err := os.ReadDir(filepath.Join(home, ".finn"))
 	if err != nil {
@@ -155,5 +169,86 @@ func TestRestoreKeepsAnEmergencyCopyOfTheReplacedDatabase(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(replaced), "SQLite format 3") {
 		t.Fatal("emergency copy is not a SQLite database")
+	}
+}
+
+func TestRestoreRejectsInvalidBackupBeforeChangingDatabase(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{Database: DBConfig{Filename: filepath.Join(dir, "target.db")}}
+	db := initDB(cfg, false)
+	if _, err := db.Exec("INSERT INTO snapshots (month, data) VALUES ('2026-01', '{}')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for fileName, payload := range map[string][]byte{"invalid.db": []byte("not a SQLite database"), "empty.db": nil} {
+		bad := filepath.Join(dir, fileName)
+		if err := os.WriteFile(bad, payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunRestoreJob(cfg, bad); err == nil || !strings.Contains(err.Error(), "backup integrity check") {
+			t.Fatalf("%s error = %v, want backup integrity failure", fileName, err)
+		}
+	}
+	db = initDB(cfg, false)
+	t.Cleanup(func() { db.Close() })
+	var rows int
+	if err := db.QueryRow("SELECT count(*) FROM snapshots").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("invalid restore changed the database: rows=%d, err=%v", rows, err)
+	}
+}
+
+func TestRestorePreservesDamagedDatabaseAndRecoversFromValidBackup(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "good.db")
+	db := newMigratedTestDB(t, source)
+	if _, err := db.Exec("INSERT INTO snapshots(month,data) VALUES ('2026-07','{}')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "broken.db")
+	damaged := strings.Repeat("broken header", 100)
+	if err := os.WriteFile(path, []byte(damaged), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := sqlite3.OpenFlags(path, sqlite3.OPEN_READONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	handle, err := reader.FileControl("main", sqlite3.FCNTL_FILE_POINTER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := handle.(vfs.File)
+	if err := file.Lock(vfs.LOCK_SHARED); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunRestoreJob(&Config{Database: DBConfig{Filename: path}}, source); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("restore with an active reader: %v", err)
+	}
+	if err := file.Unlock(vfs.LOCK_NONE); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunRestoreJob(&Config{Database: DBConfig{Filename: path}}, source); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := filepath.Glob(path + ".bak_damaged_*/broken.db")
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("missing original: %v %v", kept, err)
+	}
+	if b, err := os.ReadFile(kept[0]); err != nil || string(b) != damaged {
+		t.Fatalf("incorrect emergency copy: %v", err)
+	}
+	restored := openTestSQLite(t, path)
+	var month string
+	if err := restored.QueryRow("SELECT month FROM snapshots").Scan(&month); err != nil || month != "2026-07" {
+		t.Fatalf("restore failed: %s %v", month, err)
 	}
 }

@@ -9,7 +9,7 @@ import { calculateEstimatedCapitalReturn, calculateFlowDecomposition, calculateN
 import type { ExchangeRatePoint } from '../lib/exchangeRates';
 import { calculateNetWorthIncome } from '../lib/netWorthIncome';
 import { buildSnapshotBreakdown } from '../lib/snapshotBreakdown';
-import { cashFlowBetweenSnapshots, sortFlowEntries, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
+import { buildCashFlowCharts, cashFlowBetweenSnapshots, groupFlowsByMonth, summarizeTransferRoutes, updateFlowJournal } from '../lib/cashFlow';
 import { useFlowEntries } from '../hooks/useFlowEntries';
 import { GraphsAnalyticsSections, type HiddenLegendSeries, type LegendGroup } from './components/graphs/GraphsAnalyticsSections';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
@@ -55,8 +55,7 @@ const buildBreakdownSeries = (
 export default function GraphsPage() {
   const { settings } = useSettings();
   const baseCurrency = settings.baseCurrency || 'RUB';
-  const [snapshotReloadKey, setSnapshotReloadKey] = useState(0);
-  const { snapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency, reloadKey: snapshotReloadKey });
+  const { snapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency });
   const cashFlowEnabled = Boolean(settings.cashFlow?.enabled);
   const snapshotTiming = settings.tagReturnSnapshotTiming || 'start';
   const { entries: flowEntries, setEntries: setFlowEntries, error: flowError, loading: flowLoading } = useFlowEntries(cashFlowEnabled);
@@ -181,11 +180,12 @@ export default function GraphsPage() {
   const previousSnapshotByMonth = useMemo(() => new Map(
     snapshots.map((snapshot, index) => [snapshot.month, index > 0 ? snapshots[index - 1] : null])
   ), [snapshots]);
+  const flowsByMonth = useMemo(() => groupFlowsByMonth(flowEntries), [flowEntries]);
   const cashFlowBySnapshot = useMemo(() => new Map(cashFlowEnabled ? filteredSnapshots.flatMap(snapshot => {
     const previous = previousSnapshotByMonth.get(snapshot.month);
     if (!previous) return [];
-    return [[snapshot.month, cashFlowBetweenSnapshots(flowEntries, previous.month, snapshot.month, snapshotTiming)] as const];
-  }) : []), [cashFlowEnabled, filteredSnapshots, previousSnapshotByMonth, snapshotTiming, flowEntries]);
+    return [[snapshot.month, cashFlowBetweenSnapshots(flowsByMonth, previous.month, snapshot.month, snapshotTiming)] as const];
+  }) : []), [cashFlowEnabled, filteredSnapshots, previousSnapshotByMonth, snapshotTiming, flowsByMonth]);
   const netWorthData = filteredSnapshots.map(snapshot => {
     const previousSnapshot = previousSnapshotByMonth.get(snapshot.month) || null;
     const total = getSnapshotTotalBase(snapshot);
@@ -211,10 +211,12 @@ export default function GraphsPage() {
 
   const decompositionData: Record<string, any>[] = filteredSnapshots.map(snapshot => {
     const previousSnapshot = previousSnapshotByMonth.get(snapshot.month) || null;
-    const { organicDelta, fxImpactDelta } = previousSnapshot
+    const flow = previousSnapshot
       ? calculateFlowDecomposition(snapshot, previousSnapshot, baseCurrency)
       : { organicDelta: 0, fxImpactDelta: 0 };
 
+    if (flow.organicDelta === null) return { month: snapshot.month, missingRate: flow.missingRate };
+    const { organicDelta, fxImpactDelta } = flow;
     const cashFlow = cashFlowBySnapshot.get(snapshot.month);
     if (previousSnapshot && cashFlow) {
       const externalFlow = calculateNetExternalFlow(cashFlow.entries, snapshot.data.rates, baseCurrency);
@@ -237,45 +239,13 @@ export default function GraphsPage() {
     return { month: snapshot.month, 'Organic flow': organicDelta, 'FX Impact': fxImpactDelta, returnRatePercent: null };
   });
 
-  const cashFlowMonthlyRaw = filteredSnapshots.map(snapshot => {
-    const point = {
-      month: snapshot.month,
-      'Gross incoming': 0,
-      'After-tax income': 0,
-      Spending: 0,
-      Taxes: 0,
-      'Net saved': 0,
-      'Savings rate': null as number | null
-    };
+  const missingRates = new Set(decompositionData.flatMap(point => point.missingRate ? [point.missingRate] : []));
+  const completePeriod = missingRates.size === 0;
 
-    flowEntries.forEach(entry => {
-      if (entry.month !== snapshot.month || entry.entryType === 'transfer') return;
-      const amount = convertAmount(entry.amount, entry.currency, baseCurrency, snapshot.data.rates);
-      if (entry.direction === 'in') {
-        const tax = amount * (entry.taxRate || 0) / 100;
-        point['Gross incoming'] += amount;
-        point.Taxes -= tax;
-      } else {
-        point.Spending -= amount;
-      }
-    });
-    point['After-tax income'] = point['Gross incoming'] + point.Taxes;
-    point['Net saved'] = point['After-tax income'] + point.Spending;
-    point['Savings rate'] = point['After-tax income'] > 0
-      ? (point['Net saved'] / point['After-tax income']) * 100
-      : null;
-    return point;
-  });
-  const cashFlowMonthlyData = cashFlowMonthlyRaw.map((point, index) => {
-    const rates = cashFlowMonthlyRaw
-      .slice(Math.max(0, index - 2), index + 1)
-      .map(item => item['Savings rate'])
-      .filter((rate): rate is number => rate !== null && Number.isFinite(rate));
-    return {
-      ...point,
-      '3M average': rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) / rates.length : null
-    };
-  });
+  const { cashFlowMonthlyData, cashFlowEventsData } = useMemo(
+    () => buildCashFlowCharts(filteredSnapshots, flowsByMonth, baseCurrency),
+    [filteredSnapshots, flowsByMonth, baseCurrency]
+  );
 
   const snapshotsByMonth = useMemo(() => new Map(filteredSnapshots.map(snapshot => [snapshot.month, snapshot])), [filteredSnapshots]);
   const transferRoutes = useMemo(
@@ -283,33 +253,10 @@ export default function GraphsPage() {
     [cashFlowEnabled, flowEntries, snapshotsByMonth, baseCurrency, startMonth, effectiveEndMonth]
   );
   // The calendar-month Cash Flow charts need a snapshot for each plotted month.
-  const monthsWithoutSnapshot = Array.from(new Set(flowEntries
-    .filter(entry => entry.entryType !== 'transfer')
-    .filter(entry => (!startMonth || entry.month >= startMonth) && (!effectiveEndMonth || entry.month <= effectiveEndMonth))
-    .filter(entry => !snapshotsByMonth.has(entry.month))
-    .map(entry => entry.month))).sort();
-  const cashFlowEventsData = flowEntries.flatMap(entry => {
-    if (entry.entryType === 'transfer') return [];
-    const snapshot = snapshotsByMonth.get(entry.month);
-    if (!snapshot) return [];
-    const grossAmount = convertAmount(entry.amount, entry.currency, baseCurrency, snapshot.data.rates);
-    const taxAmount = entry.direction === 'in' ? grossAmount * (entry.taxRate || 0) / 100 : 0;
-    const amount = entry.direction === 'in' ? grossAmount - taxAmount : -grossAmount;
-    if (amount === 0) return [];
-    return [{
-      id: entry.id,
-      month: entry.month,
-      amount,
-      magnitude: Math.abs(amount),
-      direction: entry.direction,
-      category: entry.category || (entry.direction === 'in' ? 'Income' : 'Other spending'),
-      counterparty: entry.counterparty,
-      comment: entry.comment,
-      grossAmount,
-      taxAmount,
-      fill: entry.direction === 'in' ? 'var(--cash-flow-income)' : 'var(--cash-flow-spending)'
-    }];
-  }).sort((left, right) => left.month.localeCompare(right.month) || left.id - right.id);
+  const monthsWithoutSnapshot = Array.from(flowsByMonth.keys()).filter(month =>
+    (!startMonth || month >= startMonth) && (!effectiveEndMonth || month <= effectiveEndMonth)
+    && !snapshotsByMonth.has(month) && flowsByMonth.get(month)?.some(entry => entry.entryType !== 'transfer')
+  ).sort();
 
   const currentTotal = latestSnapshot ? getSnapshotTotalBase(latestSnapshot) : 0;
   const periodBaselineSnapshot = firstSnapshot
@@ -388,18 +335,18 @@ export default function GraphsPage() {
       percent: getSignedPercent(currentTotal, startTotal),
       help: `Change across every month in the selected range, measured from the snapshot before the range starts. Percent is this change divided by that starting total.`
     },
-    ...(!cashFlowEnabled ? [{
+    ...(completePeriod && !cashFlowEnabled ? [{
       label: 'Organic flow',
       value: Math.round(periodOrganicDelta),
       suffix: baseCurrency,
       help: `Sum of balance amount changes across the selected range, valued in ${baseCurrency} at each current snapshot's rates. This is deposits, withdrawals, returns, and manual balance changes.`
     }] : []),
-    {
+    ...(completePeriod ? [{
       label: 'FX impact',
       value: Math.round(periodFxImpactDelta),
       suffix: baseCurrency,
       help: `Estimated change caused by exchange-rate movement. Previous currency balances are revalued with current rates and compared with their previous-rate value.`
-    }
+    }] : [])
   ];
 
   const uxMetricsData = filteredSnapshots.map(snapshot => {
@@ -505,6 +452,11 @@ export default function GraphsPage() {
         </div>
       </StickyPageHeader>
 
+      {!completePeriod && (
+        <div className="glass-panel" role="status">
+          Missing exchange rates for {[...missingRates].join(', ')}. Balance and FX changes are unavailable for the affected months and the full period.
+        </div>
+      )}
       {filteredSnapshots.length === 0 ? (
         <div className="glass-panel" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>
           No snapshots in the selected range.
@@ -513,7 +465,7 @@ export default function GraphsPage() {
         baseCurrency={baseCurrency}
         currencies={settings.currencies}
         cashFlowEnabled={cashFlowEnabled}
-        capitalReturnSummary={cashFlowEnabled ? {
+        capitalReturnSummary={cashFlowEnabled && completePeriod ? {
           organicChange: periodExternalFlow + periodEstimatedReturn,
           externalFlow: periodExternalFlow,
           result: periodEstimatedReturn,
@@ -572,8 +524,7 @@ export default function GraphsPage() {
           journal={flowEntries}
           balanceOrganizations={snapshots.findLast(snapshot => snapshot.month <= editingTransfer.month)?.data.organizations}
           settings={settings}
-          onEntriesChange={update => setFlowEntries(previous => sortFlowEntries(updateFlowJournal(previous, update)))}
-          onSnapshotBalancesSaved={() => setSnapshotReloadKey(previous => previous + 1)}
+          onEntriesChange={update => setFlowEntries(previous => updateFlowJournal(previous, update))}
           onClose={() => setEditingTransfer(null)}
         />
       )}

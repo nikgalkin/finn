@@ -69,7 +69,7 @@ func newRootCommand() *cobra.Command {
 	rootCmd.Flags().BoolVarP(&appOpts.demo, "demo", "d", false, "Run with an isolated sample database")
 	rootCmd.Flags().BoolVar(&appOpts.forceDemo, "demo-force", false, "Replace the demo database with fresh sample data")
 
-	rootCmd.AddCommand(newVersionCommand(), newBackupCommand(&appOpts))
+	rootCmd.AddCommand(newVersionCommand(), newBackupCommand(&appOpts), newMCPCommand(&appOpts))
 	return rootCmd
 }
 
@@ -104,8 +104,8 @@ func newBackupCommand(appOpts *appOptions) *cobra.Command {
 			Use:   "restore <file>",
 			Short: "Restore an encrypted or raw backup file",
 			Args:  cobra.ExactArgs(1),
-			Run: func(_ *cobra.Command, args []string) {
-				RunRestoreJob(LoadConfig(appOpts.configPath), args[0])
+			RunE: func(_ *cobra.Command, args []string) error {
+				return RunRestoreJob(LoadConfig(appOpts.configPath), args[0])
 			},
 		},
 	)

@@ -468,7 +468,9 @@ const DecompositionSmallMultiples = ({
 }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0 }}>
     {series.map((item, index) => {
-      const total = data.reduce((sum, point) => sum + Number(point[item.key] || 0), 0);
+      const total = data.some(point => point.missingRate)
+        ? null
+        : data.reduce((sum, point) => sum + Number(point[item.key] || 0), 0);
       const isLast = index === series.length - 1;
       return (
         <div key={item.key} style={{ flex: 1, minHeight: '118px', display: 'flex', flexDirection: 'column', borderTop: index > 0 ? '1px solid var(--glass-border)' : undefined, paddingTop: index > 0 ? '12px' : 0 }}>
@@ -478,7 +480,7 @@ const DecompositionSmallMultiples = ({
               {item.label}
               <HelpTooltip text={item.help} ariaLabel={`How ${item.label} is calculated`} />
             </span>
-            <strong><SignedMoney value={total} suffix={baseCurrency} /></strong>
+            {total !== null && <strong><SignedMoney value={total} suffix={baseCurrency} /></strong>}
           </div>
           <div style={{ flex: 1, minHeight: 0 }}>
             <ResponsiveContainer width="100%" height="100%">

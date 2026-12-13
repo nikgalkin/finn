@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { flowEntryToPeriodDraft, serializeFlowPeriodEntries } from '../src/lib/cashFlow.ts';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge } from '../src/lib/flowPeriodMerge.ts';
-import { findFlowSnapshotRows, newFlowSnapshotChanges, previewFlowSnapshotAmounts } from '../src/lib/flowSnapshot.ts';
 import type { FlowEntry } from '../src/types.ts';
 
 const movement = (id: number, overrides: Partial<FlowEntry> = {}): FlowEntry => ({
@@ -100,7 +99,7 @@ test('recognizes already-applied edits and ignores inactive transfer fields', ()
   assert.equal(Number(resolveFlowPeriodMerge(items, {})?.[0].amount), 125);
 });
 
-test('resolves an identical saved movement and keeps its balance preview through another rebase', () => {
+test('resolves an identical saved movement and keeps later edits through another rebase', () => {
   const recorded = movement(1);
   const draft = { ...flowEntryToPeriodDraft(recorded), id: undefined, clientID: 'unsaved' };
   const items = mergeFlowPeriodDrafts([], [draft], [recorded]);
@@ -115,18 +114,6 @@ test('resolves an identical saved movement and keeps its balance preview through
   const rebased = resolveFlowPeriodMerge(mergeFlowPeriodDrafts([recorded], recovered, [latest]), {});
   assert.ok(rebased);
   assert.deepEqual(serializeFlowPeriodEntries(rebased), serializeFlowPeriodEntries([flowEntryToPeriodDraft(latest)]));
-
-  const changes = newFlowSnapshotChanges([latest], rebased);
-  assert.deepEqual(changes.map(({ flowId, delta, confirmation }) => ({ flowId, delta, confirmation })), [
-    { flowId: 1, delta: 100, confirmation: 'recovered' }
-  ]);
-  const rows = findFlowSnapshotRows(changes, [{ id: 'bank', name: 'Bank', balances: [{ currency: 'USD', amount: 50, tags: ['cash'] }] }]);
-  assert.deepEqual(previewFlowSnapshotAmounts(rows, {}).amounts, []);
-  assert.deepEqual(previewFlowSnapshotAmounts(rows, { '1-source': { rowKey: '0-0', checked: true } }).amounts, [
-    { organizationIndex: 0, balanceIndex: 0, amount: 150 }
-  ]);
-  assert.deepEqual(newFlowSnapshotChanges([latest], [flowEntryToPeriodDraft(latest)], changes), changes);
-  assert.deepEqual(newFlowSnapshotChanges([], [], changes), []);
 });
 
 test('recovers the submitted movement after a lost response even if the draft amount changed', () => {
@@ -140,8 +127,6 @@ test('recovers the submitted movement after a lost response even if the draft am
   const merged = resolveFlowPeriodMerge(items, { 1: 'mine' });
   assert.ok(merged);
   assert.deepEqual(serializeFlowPeriodEntries(merged).map(row => [row.id, row.amount]), [[1, 125]]);
-  assert.deepEqual(newFlowSnapshotChanges([{ ...recorded, amount: 125 }], merged)
-    .map(change => [change.flowId, change.delta, change.confirmation]), [[1, 125, 'recovered']]);
   assert.deepEqual(resolveFlowPeriodMerge(mergeFlowPeriodDrafts([], [edited], [], [submitted]), {}), [edited]);
 
   const savedWithNote = { ...recorded, comment: 'Edited elsewhere' };
@@ -152,8 +137,6 @@ test('recovers the submitted movement after a lost response even if the draft am
   assert.ok(linked);
   assert.deepEqual(serializeFlowPeriodEntries(linked).map(row => [row.id, row.amount, row.comment]),
     [[1, 125, 'Edited elsewhere']]);
-  const preview = newFlowSnapshotChanges([{ ...savedWithNote, amount: 125 }], linked);
-  assert.deepEqual(preview.map(row => [row.flowId, row.delta, row.confirmation]), [[1, 125, 'recovered']]);
 });
 
 test('requires a recovery choice when a movement was moved after the save response was lost', () => {
@@ -174,7 +157,7 @@ test('requires a recovery choice when a movement was moved after the save respon
   assert.deepEqual(resolveFlowPeriodMerge(both, { unsaved: 'saved' })?.map(row => [row.id, row.amount]), [[3, '100']]);
 
   const beforeMove = { ...moved, month: '2026-07' };
-  const linked = { ...edited, id: moved.id, reviewRecovered: true as const };
+  const linked = { ...edited, id: moved.id };
   const rebased = mergeFlowPeriodDrafts([beforeMove], [linked], [], [], [moved]);
   assert.ok('conflict' in rebased[0]);
   assert.deepEqual(rebased[0].conflict.unconfirmed?.moved, moved);

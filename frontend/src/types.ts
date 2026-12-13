@@ -41,6 +41,7 @@ export type ParsedSnapshot = Omit<Snapshot, 'data'> & {
 
 export type ConfiguredOrganization = {
   name: string;
+  mcpAlias?: string;
   country?: string;
   archivedAt?: string;
   color?: string;
@@ -56,14 +57,12 @@ export type AppSettings = {
   tags?: string[]; // Balance analytical tagging infrastructure array
   nonYieldingTags?: string[];
   cashFlow?: CashFlowSettings;
-  localAI?: LocalAISettings;
 };
 
 export type SnapshotTiming = 'start' | 'end';
 
 export type CashFlowSettings = {
   enabled: boolean;
-  applyToSnapshot?: boolean;
   sources: string[];
   taxRates: Record<string, number>;
   categories: string[];
@@ -89,50 +88,6 @@ export type FlowEntry = {
   toTag: string;
   toCurrency: string;
   toAmount: number;
-};
-
-export type LocalAISettings = {
-  enabled: boolean;
-  provider: 'lmstudio' | 'openai-compatible';
-  baseUrl: string;
-  model: string;
-};
-
-export type LocalAIModel = {
-  id: string;
-  object?: string;
-  owned_by?: string;
-  type?: string;
-};
-
-export type LocalAIStatus = {
-  enabled: boolean;
-  connected: boolean;
-  baseUrl: string;
-  selectedModel: string;
-  models: LocalAIModel[];
-  error?: string;
-  snapshotCount: number;
-  contextBytes: number;
-  dataFingerprint: string;
-  availableMonths: string[];
-};
-
-export type LocalAIContextFilter = {
-  months?: number;
-  fromMonth?: string;
-  toMonth?: string;
-  hideOrganizations?: boolean;
-};
-
-export type AIResponseStyle = 'strict' | 'balanced' | 'playful';
-
-export type LocalAIContextPreview = {
-  prompt: string;
-  bytes: number;
-  snapshotCount: number;
-  dataFingerprint: string;
-  availableMonths: string[];
 };
 
 export const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:8080/api';

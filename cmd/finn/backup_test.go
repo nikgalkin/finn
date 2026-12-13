@@ -388,6 +388,26 @@ func TestRunBackupJobSkipsUnchangedDatabase(t *testing.T) {
 	}
 }
 
+func TestBackupFingerprintIncludesJournalReceipts(t *testing.T) {
+	db := newBackupTestDB(t)
+	original, err := databaseFingerprint(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_cash_flow_receipts VALUES ('draft','{"status":"saved_to_journal","entryIds":[1]}')`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := databaseFingerprint(db); err != nil || changed == original {
+		t.Fatalf("receipt did not change the backup fingerprint: %s (%v)", changed, err)
+	}
+	if _, err := db.Exec("DELETE FROM schema_migrations WHERE version IN (7, 8)"); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := databaseFingerprint(db); err != nil || legacy != original {
+		t.Fatalf("legacy receipt changed an older backup fingerprint: %s (%v)", legacy, err)
+	}
+}
+
 func TestRunBackupJobRecognizesLegacyFullFingerprint(t *testing.T) {
 	db := newBackupTestDB(t)
 	targetDir := t.TempDir()

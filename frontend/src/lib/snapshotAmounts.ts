@@ -17,7 +17,10 @@ export const normalizeSnapshotAmounts = (organizations: OrganizationDraft[]): No
 
   const normalized = organizations.map(organization => ({
     ...organization,
-    balances: organization.balances.map(balance => {
+    balances: organization.balances.map(draft => {
+      // Old drafts and copied snapshots can still carry Cash Flow metadata.
+      const { pendingFlows: _pendingFlows, flowRowId: _flowRowId, ...balance } =
+        draft as typeof draft & { pendingFlows?: unknown; flowRowId?: unknown };
       const raw = typeof balance.amount === 'string' ? balance.amount.trim() : balance.amount;
       if (raw === '') return { ...balance, amount: 0 };
 

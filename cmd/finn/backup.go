@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/vfs"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -187,6 +189,45 @@ func databaseFingerprint(db *sql.DB) (string, error) {
 	}
 	rows.Close()
 
+	// Older backup filenames used a fingerprint of snapshots, settings and flows.
+	var hasMigrations bool
+	var receiptVersion int
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='schema_migrations')").Scan(&hasMigrations); err != nil {
+		return "", err
+	}
+	if hasMigrations {
+		if err := db.QueryRow("SELECT coalesce(max(version), 0) FROM schema_migrations WHERE version IN (7, 8)").Scan(&receiptVersion); err != nil {
+			return "", err
+		}
+	}
+	if receiptVersion != 0 {
+		query := "SELECT draft_id, 0, result FROM mcp_cash_flow_receipts ORDER BY draft_id"
+		if receiptVersion == 7 {
+			// Match the fingerprint in backups made before journal-only writes.
+			query = "SELECT * FROM mcp_cash_flow_snapshot_transactions ORDER BY 1"
+		}
+		receipts, err := db.Query(query)
+		if err != nil {
+			return "", err
+		}
+		defer receipts.Close()
+		for receipts.Next() {
+			var id, result string
+			var snapshotID int64
+			if err := receipts.Scan(&id, &snapshotID, &result); err != nil {
+				return "", err
+			}
+			_, _ = h.Write([]byte{'R'})
+			writeFingerprintString(h, id)
+			var number [8]byte
+			binary.BigEndian.PutUint64(number[:], uint64(snapshotID))
+			_, _ = h.Write(number[:])
+			writeFingerprintString(h, result)
+		}
+		if err := receipts.Err(); err != nil {
+			return "", err
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -740,56 +781,164 @@ func RunBackupJob(cfg *Config, db *sql.DB) BackupReport {
 	return finalizeBackupReport(report)
 }
 
-// RunRestoreJob overwrites the current database with the specified backup file safely
-func RunRestoreJob(cfg *Config, backupFilePath string) {
+func RunRestoreJob(cfg *Config, backupFilePath string) error {
 	log.Printf("📥 Restore: Initializing recovery from %s...\n", backupFilePath)
 
-	if _, err := os.Stat(backupFilePath); os.IsNotExist(err) {
-		log.Fatalf("❌ Restore CRITICAL: Backup file not found at %s\n", backupFilePath)
+	payload, err := os.ReadFile(backupFilePath)
+	if err != nil {
+		return fmt.Errorf("read backup: %w", err)
+	}
+	if strings.EqualFold(filepath.Ext(backupFilePath), "."+extEncrypted) {
+		if cfg.Backup.CipherKey == "" {
+			return errors.New("the backup is encrypted but no cipher key is configured")
+		}
+		log.Println("🔓 Restore: Decrypting dataset via AES-256-GCM...")
+		payload, err = decryptData(payload, cfg.Backup.CipherKey)
+		if err != nil {
+			return fmt.Errorf("decrypt backup: %w", err)
+		}
+	}
+
+	staged, err := os.CreateTemp("", "finn-restore-*.db")
+	if err != nil {
+		return fmt.Errorf("stage backup: %w", err)
+	}
+	defer os.Remove(staged.Name())
+	_, writeErr := staged.Write(payload)
+	if err := errors.Join(writeErr, staged.Close()); err != nil {
+		return fmt.Errorf("stage backup: %w", err)
+	}
+	source, err := sqlite3.OpenFlags(staged.Name(), sqlite3.OPEN_READONLY)
+	if err != nil {
+		return fmt.Errorf("open staged backup: %w", err)
+	}
+	checkErr := checkSQLiteIntegrity(source)
+	if err := errors.Join(checkErr, source.Close()); err != nil {
+		return fmt.Errorf("backup integrity check: %w", err)
 	}
 
 	dbPath := resolveDatabasePath(cfg.Database.Filename)
-
-	// Безопасность: делаем копию заменяемой базы прямо в той же папке рядом с исходным файлом базы
-	if _, err := os.Stat(dbPath); err == nil {
-		safetyCopy := dbPath + ".bak_" + time.Now().Format("2006_01_02_150405")
-		log.Printf("💾 Restore: Creating emergency pre-restore copy of replaced DB at: %s\n", safetyCopy)
-		input, err := os.ReadFile(dbPath)
-		if err != nil {
-			log.Fatalf("❌ Restore CRITICAL: Cannot read current database to create safety copy: %v\n", err)
-		}
-		if err := os.WriteFile(safetyCopy, input, 0600); err != nil {
-			log.Fatalf("❌ Restore CRITICAL: Failed to write safety copy file: %v\n", err)
-		}
+	_, statErr := os.Stat(dbPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect current database: %w", statErr)
 	}
-
-	backupBytes, err := os.ReadFile(backupFilePath)
+	beforeReplace := func(database *sqlite3.Conn) error {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		if err := saveEmergencyRestoreBackup(database, dbPath); err != nil {
+			return fmt.Errorf("save the pre-restore database: %w", err)
+		}
+		return nil
+	}
+	err = replaceSQLiteDatabase(dbPath, staged.Name(), sqlite3.OPEN_READWRITE|sqlite3.OPEN_CREATE|sqlite3.OPEN_URI, beforeReplace)
+	if errors.Is(err, sqlite3.NOTADB) || errors.Is(err, sqlite3.CORRUPT) {
+		err = restoreDamagedDatabase(dbPath, payload)
+	}
 	if err != nil {
-		log.Fatalf("❌ Restore CRITICAL: Failed to read backup file: %v\n", err)
-	}
-
-	var finalDbBytes []byte
-
-	if filepath.Ext(backupFilePath) == "."+extEncrypted {
-		if cfg.Backup.CipherKey == "" {
-			log.Fatalf("❌ Restore CRITICAL: File is encrypted, but backup.cipher_key is empty!\n")
-		}
-		log.Println("🔓 Restore: Decrypting dataset via AES-256-GCM...")
-		decrypted, err := decryptData(backupBytes, cfg.Backup.CipherKey)
-		if err != nil {
-			log.Fatalf("❌ Restore CRITICAL: %v\n", err)
-		}
-		finalDbBytes = decrypted
-	} else {
-		log.Println("ℹ️  Restore: File is unencrypted. Proceeding with direct injection.")
-		finalDbBytes = backupBytes
-	}
-
-	if err := os.WriteFile(dbPath, finalDbBytes, 0644); err != nil {
-		log.Fatalf("❌ Restore CRITICAL: Failed to write to target database %s: %v\n", dbPath, err)
+		return fmt.Errorf("restore backup: %w", err)
 	}
 
 	log.Println("✅ Restore: Database successfully recovered! You can now start the application normally.")
+	return nil
+}
+
+// A damaged header can prevent BEGIN EXCLUSIVE. Take the same SQLite file
+// locks via its VFS before preserving the unreadable files and installing
+// the already verified backup. Keep the inode so idle handles see the restore.
+func restoreDamagedDatabase(path string, verified []byte) (restoreErr error) {
+	db, err := sqlite3.OpenFlags(path, sqlite3.OPEN_READWRITE)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	handle, err := db.FileControl("main", sqlite3.FCNTL_FILE_POINTER)
+	if err != nil {
+		return err
+	}
+	file, ok := handle.(vfs.File)
+	if !ok {
+		return errors.New("cannot lock the damaged SQLite file")
+	}
+	if err := file.Lock(vfs.LOCK_SHARED); err != nil {
+		return databaseLockError(path, err)
+	}
+	defer file.Unlock(vfs.LOCK_NONE)
+	if err := file.Lock(vfs.LOCK_EXCLUSIVE); err != nil {
+		return databaseLockError(path, err)
+	}
+	size, err := file.Size()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(path), filepath.Base(path)+".bak_damaged_")
+	if err != nil {
+		return err
+	}
+	original := filepath.Join(dir, filepath.Base(path))
+	copyFile, err := os.OpenFile(original, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer copyFile.Close()
+	if _, err := io.CopyN(copyFile, io.NewSectionReader(file, 0, size), size); err != nil {
+		return err
+	}
+	if err := copyFile.Sync(); err != nil {
+		return err
+	}
+	log.Printf("Restore: preserving damaged database files in %s", dir)
+	var moved []string
+	var replacing bool
+	defer func() {
+		if restoreErr == nil {
+			return
+		}
+		if replacing {
+			_, err := io.CopyN(io.NewOffsetWriter(file, 0), io.NewSectionReader(copyFile, 0, size), size)
+			restoreErr = errors.Join(restoreErr, err, file.Truncate(size), file.Sync(vfs.SYNC_FULL))
+		}
+		for _, suffix := range moved {
+			restoreErr = errors.Join(restoreErr, os.Rename(original+suffix, path+suffix))
+		}
+		restoreErr = fmt.Errorf("restore damaged file (original in %s): %w", dir, restoreErr)
+	}()
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		err := os.Rename(path+suffix, original+suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		moved = append(moved, suffix)
+	}
+	replacing = true
+	if _, err := file.WriteAt(verified, 0); err != nil {
+		return err
+	}
+	if err := file.Truncate(int64(len(verified))); err != nil {
+		return err
+	}
+	return file.Sync(vfs.SYNC_FULL)
+}
+
+func saveEmergencyRestoreBackup(database *sqlite3.Conn, dbPath string) error {
+	prefix := filepath.Base(dbPath) + ".bak_" + time.Now().Format("2006_01_02_150405") + "_"
+	file, err := os.CreateTemp(filepath.Dir(dbPath), prefix)
+	if err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(file.Name())
+		return err
+	}
+	if err := database.Backup("main", file.Name()); err != nil {
+		os.Remove(file.Name())
+		return err
+	}
+	log.Printf("💾 Restore: Saved emergency pre-restore database at %s\n", file.Name())
+	return nil
 }
 
 // StartBackupScheduler handles the async ticking routine

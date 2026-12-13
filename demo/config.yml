@@ -6,6 +6,9 @@ database:
   filename: finn.db
   demo_filename: finn-demo.db
 
+mcp:
+  anonymize_account_names: false
+
 backup:
   enabled: true
   only_if_changed: true

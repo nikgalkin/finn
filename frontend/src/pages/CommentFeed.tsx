@@ -232,8 +232,9 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
   });
 
   const totalDeltas = totals.slice(1).map((total, index) => Math.abs(total - totals[index]));
-  const organicDeltas = flowByMonth.map(flow => Math.abs(flow.organicDelta));
-  const fxDeltas = flowByMonth.map(flow => Math.abs(flow.fxImpactDelta));
+  const measured = flowByMonth.filter(flow => flow.organicDelta !== null);
+  const organicDeltas = measured.map(flow => Math.abs(flow.organicDelta));
+  const fxDeltas = measured.map(flow => Math.abs(flow.fxImpactDelta));
   const medianTotalDelta = median(totalDeltas);
   const medianOrganicDelta = median(organicDeltas);
   const medianFxDelta = median(fxDeltas);
@@ -286,7 +287,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       medianOrganicDelta * HIGHLIGHT_RULES.organicDeltaMedianMultiplier,
       1
     );
-    addCandidate(monthlyCandidates, Math.abs(flow.organicDelta) >= organicThreshold ? {
+    addCandidate(monthlyCandidates, flow.organicDelta !== null && Math.abs(flow.organicDelta) >= organicThreshold ? {
       id: `${snapshot.month}-organic-delta`,
       month: snapshot.month,
       kind: 'highlight',
@@ -301,7 +302,7 @@ const buildHighlightItems = (snapshots: ParsedSnapshot[], baseCurrency: string) 
       medianFxDelta * HIGHLIGHT_RULES.fxDeltaMedianMultiplier,
       1
     );
-    addCandidate(monthlyCandidates, Math.abs(flow.fxImpactDelta) >= fxThreshold ? {
+    addCandidate(monthlyCandidates, flow.fxImpactDelta !== null && Math.abs(flow.fxImpactDelta) >= fxThreshold ? {
       id: `${snapshot.month}-fx-delta`,
       month: snapshot.month,
       kind: 'highlight',

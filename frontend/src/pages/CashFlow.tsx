@@ -7,7 +7,7 @@ import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { fetchFlowEntries, readFlowError } from '../lib/flowApi';
 import { API_URL, getTagColor } from '../types';
 import type { FlowDirection, FlowEntry } from '../types';
-import { calculateFlowTax, copyFlowPeriodEntries, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
+import { calculateFlowTax, copyFlowPeriodEntries, groupFlowsByMonth, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
 import type { FlowPeriodSeed } from '../lib/cashFlow';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
 import { PageLoader } from './components/PageLoader';
@@ -207,18 +207,16 @@ export default function CashFlow() {
     && matchesCategory(entry, categoryFilter)
     && matchesCounterparty(entry, counterpartyFilter)
   )), [categoryFilter, counterpartyFilter, directionFilter, timeframeEntries]);
-  const visiblePeriods = useMemo(() => {
-    const grouped = new Map<string, FlowEntry[]>();
-    visibleEntries.forEach(entry => grouped.set(entry.month, [...(grouped.get(entry.month) || []), entry]));
-    return Array.from(grouped.entries());
-  }, [visibleEntries]);
+  const visiblePeriods = useMemo(() => Array.from(groupFlowsByMonth(visibleEntries)), [visibleEntries]);
   const visibleYears = useMemo(() => {
-    const grouped = new Map<string, Array<[string, FlowEntry[]]>>();
-    visiblePeriods.forEach(period => {
+    const grouped = new Map<string, typeof visiblePeriods>();
+    for (const period of visiblePeriods) {
       const year = period[0].slice(0, 4);
-      grouped.set(year, [...(grouped.get(year) || []), period]);
-    });
-    return Array.from(grouped.entries());
+      const periods = grouped.get(year);
+      if (periods) periods.push(period);
+      else grouped.set(year, [period]);
+    }
+    return Array.from(grouped);
   }, [visiblePeriods]);
   const currentYear = String(new Date().getFullYear());
   const latestVisibleYear = visibleYears[0]?.[0];
@@ -416,7 +414,7 @@ export default function CashFlow() {
           settings={settings}
           appendBlank={periodEditor.appendBlank}
           focusEntryID={periodEditor.focusEntryID}
-          onEntriesChange={update => setEntries(previous => sortFlowEntries(updateFlowJournal(previous, update)))}
+          onEntriesChange={update => setEntries(previous => updateFlowJournal(previous, update))}
           onMonthChange={(month, seedEntries) => setPeriodEditor({ month, seedEntries, appendBlank: !seedEntries?.length })}
           onClose={() => setPeriodEditor(null)}
         />

@@ -51,3 +51,9 @@ test('preserves the rest of the balance while normalizing its amount', () => {
     balances: [{ currency: 'USD', amount: 10_000, comment: 'brokerage', tags: ['invest'] }]
   });
 });
+
+test('ignores obsolete movement metadata when saving a restored draft', () => {
+  const org = organization([100]);
+  Object.assign(org.balances[0], { flowRowId: 'legacy', pendingFlows: [{ entryId: 7, delta: 10 }] });
+  assert.deepEqual(normalizeSnapshotAmounts([org]), normalizeSnapshotAmounts([organization([100])]));
+});

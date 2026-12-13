@@ -80,6 +80,21 @@ func TestFlowAPICRUD(t *testing.T) {
 	}
 }
 
+func TestFlowAPIListsNewestMonthAndIDFirst(t *testing.T) {
+	router, db := newFlowAPITestRouter(t)
+	first := insertFlowTestEntry(t, db, "2027-01", "out", "Shop", 1)
+	older := insertFlowTestEntry(t, db, "2026-12", "out", "Shop", 2)
+	second := insertFlowTestEntry(t, db, "2027-01", "out", "Shop", 3)
+	list := performFlowRequest(router, http.MethodGet, "/api/flows", "")
+	var entries []FlowEntry
+	if err := json.Unmarshal(list.Body.Bytes(), &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 || entries[0].ID != second || entries[1].ID != first || entries[2].ID != older {
+		t.Fatalf("unexpected journal order: %+v", entries)
+	}
+}
+
 func TestFlowAPIStoresTransferAsCashFlowMovement(t *testing.T) {
 	router, _ := newFlowAPITestRouter(t)
 	created := performFlowRequest(router, http.MethodPost, "/api/flows", `{
@@ -374,7 +389,7 @@ func TestFlowAPIPeriodAcceptsAnEmptyBaselineAndCanClearTheMonth(t *testing.T) {
 	const month = "2026-07"
 
 	empty := readFlowPeriodTest(t, router, month)
-	added := saveFlowPeriodTest(t, router, empty, `[{"direction":"in","counterparty":"Employer","currency":"USD","amount":100}]`)
+	added := saveFlowPeriodTest(t, router, empty, `[{"direction":"in","counterparty":"Employer","currency":"USD","amount":100,"taxRate":6}]`)
 	if added.Code != http.StatusOK {
 		t.Fatalf("save on empty baseline = %d: %s", added.Code, added.Body)
 	}

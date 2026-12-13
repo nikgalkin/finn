@@ -73,10 +73,14 @@ List configured targets and their readable backup files:
 finn backup list
 ```
 
-Restore an encrypted `.enc` or unencrypted `.db` backup before starting Finn normally:
+Stop the Finn web server and MCP connections that use the database. Then restore an encrypted `.enc` or unencrypted `.db` backup:
 
 ```shell
 finn backup restore /path/to/finn_backup_file.enc
 ```
+
+Finn checks the backup, locks the database through SQLite, and keeps a consistent emergency copy next to the current database. If the database is busy, the error lists the names and PIDs of processes that `lsof` can see using it. Reopen Finn and reconnect MCP after the restore passes its integrity check.
+
+If SQLite detects corruption in the existing database, Finn preserves its original file and any journal or WAL sidecars in a neighboring `.bak_damaged_` directory before installing the verified backup.
 
 [Back to the README](../README.md)

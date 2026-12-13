@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { moveActiveOrganization } from '../src/lib/settingsOrganizationOrder.ts';
-import { createOrganizationColorLookup, normalizeOrganizations } from '../src/lib/organizationSettings.ts';
+import { createOrganizationColorLookup, normalizeOrganizations, organizationAliasErrors } from '../src/lib/organizationSettings.ts';
 
 const organizations = [
   { name: 'Alpha' },
@@ -53,4 +53,30 @@ test('resetting an organization color removes the override from the saved settin
   const reset = normalizeOrganizations([{ ...organization, color: undefined }]);
   assert.deepEqual(JSON.parse(JSON.stringify(reset)), [{ name: 'Bank', country: 'GBR' }]);
   assert.equal(createOrganizationColorLookup(reset)('Bank'), undefined);
+});
+
+test('MCP aliases survive reordering, archiving and the settings round trip', () => {
+  const loaded = normalizeOrganizations([
+    'Legacy',
+    { name: 'Old', archivedAt: '2026-01-01', mcpAlias: '  Pension  ' },
+    { name: 'Private', mcpAlias: ' Main Bank ', country: 'usa', color: '#AABBCC' }
+  ]);
+  const saved = moveActiveOrganization(loaded, 2, 0);
+  const reloaded = normalizeOrganizations(JSON.parse(JSON.stringify(saved)));
+  assert.deepEqual(reloaded.map(org => [org.name, org.mcpAlias]), [
+    ['Private', 'Main Bank'], ['Old', 'Pension'], ['Legacy', undefined]
+  ]);
+  const [cleared] = normalizeOrganizations([{ ...reloaded[0], mcpAlias: ' ' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(cleared)), { name: 'Private', country: 'USA', color: '#aabbcc' });
+});
+
+test('MCP aliases must be unambiguous across active and archived names', () => {
+  const errors = organizationAliasErrors([
+    { name: 'First', mcpAlias: ' Savings ' },
+    { name: 'Second', archivedAt: '2026-01-01', mcpAlias: 'sAvInGs' },
+    { name: 'Third', mcpAlias: '  SECOND' },
+    { name: '', mcpAlias: 'No account' },
+    { name: 'Last' }
+  ]);
+  assert.deepEqual([...errors.keys()], [0, 1, 2, 3]);
 });

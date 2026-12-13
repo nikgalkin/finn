@@ -24,8 +24,8 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries").Scan(&flowCount); err != nil {
 		t.Fatal(err)
 	}
-	if flowCount != 69 {
-		t.Fatalf("flow entry count = %d, want 69", flowCount)
+	if flowCount != 71 {
+		t.Fatalf("flow entry count = %d, want 71", flowCount)
 	}
 
 	var salaryCount, rentCount, transferCount, carCount, bonusCount int
@@ -52,8 +52,8 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 	if err := db.QueryRow("SELECT json_extract(value, '$.tags'), json_extract(value, '$.nonYieldingTags') FROM settings WHERE key = 'master_data'").Scan(&balanceTags, &nonYieldingTags); err != nil {
 		t.Fatal(err)
 	}
-	if balanceTags != `["deposit","cash","stocks","checking","debt"]` {
-		t.Fatalf("demo balance tags = %s, want the default tag list", balanceTags)
+	if balanceTags != `["deposit","cash","stocks","checking","debt","crypto"]` {
+		t.Fatalf("demo balance tags = %s, want the default tags plus crypto", balanceTags)
 	}
 	if nonYieldingTags != `["checking","cash"]` {
 		t.Fatalf("demo non-yielding tags = %s, want checking and cash", nonYieldingTags)
@@ -81,7 +81,7 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 		if err := rows.Scan(&snapshotJSON); err != nil {
 			t.Fatal(err)
 		}
-		var snapshot aiSnapshotData
+		var snapshot financialSnapshotData
 		if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
 	if err := db.QueryRow("SELECT data FROM snapshots WHERE month = '2026-01'").Scan(&snapshotJSON); err != nil {
 		t.Fatal(err)
 	}
-	var snapshot aiSnapshotData
+	var snapshot financialSnapshotData
 	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
 		t.Fatal(err)
 	}

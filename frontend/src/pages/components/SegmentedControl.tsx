@@ -4,6 +4,7 @@ type SegmentedControlOption<Value extends string> = {
   value: Value;
   label: ReactNode;
   icon?: ReactNode;
+  disabled?: boolean;
 };
 
 type SegmentedControlProps<Value extends string> = {
@@ -22,6 +23,7 @@ export function SegmentedControl<Value extends string>({ options, value, onChang
           type="button"
           className={`btn segmented-control-option${option.value === value ? ' is-active' : ''}`}
           aria-pressed={option.value === value}
+          disabled={option.disabled}
           onClick={() => onChange(option.value)}
         >
           {option.icon}

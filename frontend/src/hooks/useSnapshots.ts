@@ -8,7 +8,6 @@ type SortDirection = 'asc' | 'desc';
 type UseSnapshotsOptions = {
   sort?: SortDirection;
   baseCurrency: string;
-  reloadKey?: number;
 };
 
 const NO_SNAPSHOTS: ParsedSnapshot[] = [];
@@ -29,7 +28,7 @@ const sortSnapshots = (snapshots: ParsedSnapshot[], direction: SortDirection) =>
 };
 
 export function useSnapshots(options: UseSnapshotsOptions) {
-  const { sort = 'asc', baseCurrency, reloadKey = 0 } = options;
+  const { sort = 'asc', baseCurrency } = options;
   const { data, setData, loading, error } = useAsyncResource(
     NO_SNAPSHOTS,
     async () => {
@@ -37,7 +36,7 @@ export function useSnapshots(options: UseSnapshotsOptions) {
       const snapshots = await response.json() as Snapshot[];
       return sortSnapshots((snapshots || []).map(snapshot => parseSnapshot(snapshot, baseCurrency)), sort);
     },
-    `${sort}|${baseCurrency}|${reloadKey}`
+    `${sort}|${baseCurrency}`
   );
 
   return { snapshots: data, setSnapshots: setData, loading, error };

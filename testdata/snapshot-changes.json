@@ -1,0 +1,44 @@
+[
+  {
+    "name": "Closed USD position, unchanged rate",
+    "base": "RUB",
+    "previous": {"rates":{"RUB":1,"USD":90},"organizations":[{"balances":[{"currency":"USD","amount":100}]}]},
+    "current": {"rates":{"RUB":1,"USD":90},"organizations":[{"balances":[{"currency":"RUB","amount":9000}]}]},
+    "total": 9000, "balanceChange": 0, "fxChange": 0
+  },
+  {
+    "name": "Closed USD position, stronger dollar",
+    "base": "RUB",
+    "previous": {"rates":{"RUB":1,"USD":90},"organizations":[{"balances":[{"currency":"USD","amount":100}]}]},
+    "current": {"rates":{"RUB":1,"USD":91},"organizations":[{"balances":[{"currency":"RUB","amount":9000}]}]},
+    "total": 9000, "balanceChange": -100, "fxChange": 100
+  },
+  {
+    "name": "Closed USD position, missing closing quote",
+    "base": "RUB",
+    "previous": {"rates":{"RUB":1,"USD":90},"organizations":[{"balances":[{"currency":"USD","amount":100}]}]},
+    "current": {"rates":{"RUB":1,"EUR":100},"organizations":[{"balances":[{"currency":"RUB","amount":9000}]}]},
+    "total": 9000, "missingCurrency": "USD", "missingIn": "current"
+  },
+  {
+    "name": "Zero opening quote",
+    "base": "RUB",
+    "previous": {"rates":{"RUB":1,"USD":0},"organizations":[{"balances":[{"currency":"USD","amount":100}]}]},
+    "current": {"rates":{"RUB":1,"USD":91},"organizations":[{"balances":[{"currency":"RUB","amount":9000}]}]},
+    "total": 9000, "missingCurrency": "USD", "missingIn": "previous"
+  },
+  {
+    "name": "New currency needs only a closing quote",
+    "base": "RUB",
+    "previous": {"rates":{"RUB":1},"organizations":[{"balances":[{"currency":"RUB","amount":9000}]}]},
+    "current": {"rates":{"RUB":1,"USD":90},"organizations":[{"balances":[{"currency":"USD","amount":100}]}]},
+    "total": 9000, "balanceChange": 0, "fxChange": 0
+  },
+  {
+    "name": "Implicit RUB unit quoted in USD with mixed balances",
+    "base": "USD",
+    "previous": {"rates":{"USD":90},"organizations":[{"balances":[{"currency":"RUB","amount":9000},{"currency":"USD","amount":10}]}]},
+    "current": {"rates":{"USD":100},"organizations":[{"balances":[{"currency":"RUB","amount":10000},{"currency":"USD","amount":25}]}]},
+    "total": 125, "balanceChange": 25, "fxChange": -10
+  }
+]

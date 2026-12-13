@@ -17,9 +17,8 @@ import { stripCommentsFromSnapshot, useSnapshotEditorData } from './hooks/useSna
 import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
 import { fetchFlowEntries } from '../lib/flowApi';
 import { copyFlowPeriodEntries, updateFlowJournal } from '../lib/cashFlow';
-import { applySnapshotBalanceAmounts } from '../lib/flowSnapshot';
 import { fetchLatestCurrencyRates } from '../lib/exchangeRates';
-import { normalizeRates } from '../lib/finance';
+import { inferRateReferenceCurrency, normalizeRates } from '../lib/finance';
 import { normalizeSnapshotAmounts } from '../lib/snapshotAmounts';
 import { removeSnapshotDraft, type SnapshotDraft } from '../lib/snapshotDraftStorage';
 import { missingSnapshotIssue, restoredSnapshotIssue, saveSnapshotDraft, type SnapshotSaveIntent, type SnapshotSaveIssue } from '../lib/snapshotSave';
@@ -203,7 +202,7 @@ export default function SnapshotEdit() {
       setData(prev => {
         let changed = false;
         const newRates = { ...prev.rates };
-        const base = settings.baseCurrency || 'RUB';
+        const base = inferRateReferenceCurrency(prev.rates, settings.baseCurrency || 'RUB');
         settings.currencies.forEach(c => {
           if (newRates[c] === undefined) {
             newRates[c] = c === base ? 1 : 0;
@@ -281,6 +280,7 @@ export default function SnapshotEdit() {
     const normalizedRates = normalizeRates(data.rates, baseCur);
     const missingRates: string[] = [];
 
+    if (usedCurrencies.size > 0) usedCurrencies.add(baseCur);
     usedCurrencies.forEach(curr => {
       const rate = normalizedRates[curr];
       if (!Number.isFinite(rate) || rate <= 0) {
@@ -332,6 +332,7 @@ export default function SnapshotEdit() {
     }
   };
 
+  const referenceCurrency = inferRateReferenceCurrency(data.rates, settings.baseCurrency || 'RUB');
   const applyFetchedRates = (fetchedRates: Record<string, number>) => {
     const normalizedRates = Object.fromEntries(
       Object.entries(fetchedRates).map(([currency, rate]) => [currency.toUpperCase(), rate])
@@ -340,10 +341,10 @@ export default function SnapshotEdit() {
     const autoFetchList = new Set((settings.autoFetchCurrencies || []).map(currency => currency.toUpperCase()));
 
     setData(prev => {
-      const newRates = { ...prev.rates };
+      const newRates = { [base]: 0, ...prev.rates };
 
       Object.keys(newRates).forEach(currency => {
-        if (currency.toUpperCase() === base || !autoFetchList.has(currency.toUpperCase())) return;
+        if (currency === referenceCurrency || (currency !== base && !autoFetchList.has(currency.toUpperCase()))) return;
 
         const sourceCurrency = currency === 'USDT' && !normalizedRates.USDT ? 'USD' : currency;
         const fetchedRate = normalizedRates[sourceCurrency];
@@ -353,7 +354,7 @@ export default function SnapshotEdit() {
         }
       });
 
-      newRates[base] = 1;
+      newRates[referenceCurrency] = 1;
 
       return { ...prev, rates: newRates };
     });
@@ -361,7 +362,7 @@ export default function SnapshotEdit() {
 
   const fetchLatestRates = async () => {
     setFetchingRates('latest');
-    const base = (settings.baseCurrency || 'RUB').toLowerCase();
+    const base = referenceCurrency.toLowerCase();
 
     try {
       const rates = await fetchLatestCurrencyRates(base);
@@ -381,7 +382,7 @@ export default function SnapshotEdit() {
     }
 
     const date = `${currentMonth}-01`;
-    const base = (settings.baseCurrency || 'RUB').toLowerCase();
+    const base = referenceCurrency.toLowerCase();
     const urls = [
       `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${date}/v1/currencies/${base}.json`,
       `https://${date}.currency-api.pages.dev/v1/currencies/${base}.json`
@@ -592,10 +593,10 @@ export default function SnapshotEdit() {
     const curr = prompt('Currency code (e.g. USDT):');
     const currency = curr?.trim().toUpperCase();
     if (currency) {
-      const baseCurrency = (settings.baseCurrency || 'RUB').toUpperCase();
+      if (Object.hasOwn(data.rates, currency)) return;
       setData({
         ...data,
-        rates: { ...data.rates, [currency]: currency === baseCurrency ? 1 : 0 }
+        rates: { ...data.rates, [currency]: currency === referenceCurrency ? 1 : 0 }
       });
     }
   };
@@ -700,13 +701,6 @@ export default function SnapshotEdit() {
           onEntriesChange={update => setCashFlowEditor(previous => previous && {
             ...previous, entries: updateFlowJournal(previous.entries, update)
           })}
-          snapshotDraft={{
-            organizations: data.organizations,
-            onApply: amounts => setData(previous => ({
-              ...previous,
-              organizations: applySnapshotBalanceAmounts(previous.organizations, amounts)
-            }))
-          }}
           onClose={() => setCashFlowEditor(null)}
         />
       )}

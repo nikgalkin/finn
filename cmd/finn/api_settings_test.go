@@ -67,9 +67,7 @@ func TestSettingsWithDefaultsAddsMissingLists(t *testing.T) {
 	if !reflect.DeepEqual(cashFlow["categories"], []any{"salary", "other income", "purchase", "flat rent", "loan given", "loan returned"}) {
 		t.Fatalf("categories = %#v", cashFlow["categories"])
 	}
-	if cashFlow["applyToSnapshot"] != true {
-		t.Fatalf("applyToSnapshot = %#v, want enabled by default", cashFlow["applyToSnapshot"])
-	}
+
 }
 
 func TestSettingsWithDefaultsPreservesExplicitLists(t *testing.T) {
@@ -95,7 +93,37 @@ func TestSettingsWithDefaultsPreservesExplicitLists(t *testing.T) {
 	if cashFlow["enabled"] != true {
 		t.Fatalf("cashFlow enabled = %#v, want preserved value", cashFlow["enabled"])
 	}
-	if cashFlow["applyToSnapshot"] != false {
-		t.Fatalf("applyToSnapshot = %#v, want preserved value", cashFlow["applyToSnapshot"])
+	if _, exists := cashFlow["applyToSnapshot"]; exists {
+		t.Fatal("obsolete snapshot setting exposed to the editor")
+	}
+}
+
+func TestOrganizationAliasSettings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newMigratedTestDB(t, ":memory:")
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+	save := func(orgs string) int {
+		return toolsRequest(t, router, http.MethodPost, "/api/settings", gin.H{
+			"value": `{"organizations":` + orgs + `}`,
+		}).Code
+	}
+	if save(`["Legacy",{"name":"Bank","mcpAlias":"Main"}]`) != http.StatusOK {
+		t.Fatal("could not save organization alias")
+	}
+	for _, orgs := range []string{
+		`[{"name":"Bank","mcpAlias":"Main"},{"name":"Old","archivedAt":"2026","mcpAlias":" main "}]`,
+		`["Legacy",{"name":"Bank","mcpAlias":" LEGACY "}]`,
+		`[{"name":"  ","mcpAlias":"Main"}]`,
+		`[{"name":"Bank","mcpAlias":true}]`,
+	} {
+		if save(orgs) != http.StatusBadRequest {
+			t.Fatalf("accepted ambiguous aliases: %s", orgs)
+		}
+	}
+	var settings organizationSettings
+	if err := readMasterData(t.Context(), db, &settings); err != nil || len(settings.Organizations) != 2 ||
+		settings.Organizations[1].MCPAlias != "Main" {
+		t.Fatalf("lost saved alias: %+v, %v", settings, err)
 	}
 }

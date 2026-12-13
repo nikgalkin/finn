@@ -278,7 +278,7 @@ export default function Dashboard() {
       .sort((a, b) => b.value - a.value);
   }, [latestSnapshot, baseCurrency]);
 
-  const netWorthFlow = latestSummary?.flow && previousSummary ? {
+  const netWorthFlow = latestSummary?.flow && latestSummary.flow.organicDelta !== null && previousSummary ? {
     previousMonth: previousSummary.snapshot.month,
     previousTotal: previousSummary.totals.totalBase,
     deposits: latestSummary.flow.organicDelta,
@@ -551,8 +551,7 @@ export default function Dashboard() {
                     <tbody>
                       {yearSnaps.map(({ snapshot: s, previousSnapshot, totals, flow, hasComments }) => {
                         const prevTotals = previousSnapshot ? summariesByMonth.get(previousSnapshot.month)?.totals : undefined;
-                        const organicBase = flow?.organicDelta ?? 0;
-                        const fxImpactBase = flow?.fxImpactDelta ?? 0;
+                        const { organicDelta: organicBase, fxImpactDelta: fxImpactBase } = flow ?? { organicDelta: 0, fxImpactDelta: 0 };
 
                         return (
                           <tr key={s.month}>
@@ -568,7 +567,10 @@ export default function Dashboard() {
                               <div style={{ fontWeight: 500 }}>{formatDashboardBalance(totals.totalBase)}</div>
                               {renderDiff(totals.totalBase, prevTotals?.totalBase)}
 
-                              {(Math.abs(organicBase) > 1 || Math.abs(fxImpactBase) > 1) && (
+                              {flow?.organicDelta === null && (
+                                <div className="text-secondary text-xs mt-2">Missing rate for balance and FX changes · {flow.missingRate}</div>
+                              )}
+                              {organicBase !== null && (Math.abs(organicBase) > 1 || Math.abs(fxImpactBase) > 1) && (
                                 <div style={{ fontSize: '0.75em', marginTop: '8px', padding: '6px 10px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--glass-border)', borderRadius: '6px', display: 'inline-block', minWidth: '135px' }}>
                                   <div style={{ marginBottom: '2px', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                                     <span style={{ color: 'var(--text-secondary)' }}>Deposits:</span>

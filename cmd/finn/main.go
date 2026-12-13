@@ -54,12 +54,13 @@ func main() {
 func runApp(opts appOptions) error {
 	cfg := LoadConfig(opts.configPath)
 
-	// If --force-demo is active, it automatically implies --demo mode
+	// --demo-force also enables demo mode.
 	isDemoMode := opts.demo || opts.forceDemo
 
-	// Handle force overwrite logic before initializing the database
 	if opts.forceDemo {
-		handleForceDemoCleanup()
+		if err := resetDemoDatabase(cfg); err != nil {
+			return err
+		}
 	}
 
 	// Initialize the database with configuration and demo context

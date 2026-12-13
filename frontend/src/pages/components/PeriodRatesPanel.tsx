@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Calendar, Plus, RefreshCw } from 'lucide-react';
 import type { AppSettings, SnapshotData } from '../../types';
 import { formatExchangeRate } from '../../lib/format';
+import { inferRateReferenceCurrency } from '../../lib/finance';
 import { Spinner } from './PageLoader';
 
 type PeriodRatesPanelProps = {
@@ -119,6 +120,7 @@ export function PeriodRatesPanel({
   onRateChange
 }: PeriodRatesPanelProps) {
   const baseCurrency = (settings.baseCurrency || 'RUB').toUpperCase();
+  const referenceCurrency = inferRateReferenceCurrency(rates, baseCurrency);
 
   return (
     <section className="glass-panel snapshot-period-panel" aria-label="Snapshot period and exchange rates">
@@ -152,7 +154,7 @@ export function PeriodRatesPanel({
             <span className="snapshot-panel-icon" aria-hidden="true"><RefreshCw size={17} /></span>
             <div>
               <small>Reference currency</small>
-              <h3>Exchange Rates <span>to {settings.baseCurrency || 'RUB'}</span></h3>
+              <h3>Exchange Rates <span>to {referenceCurrency}</span></h3>
             </div>
           </div>
           <div className="snapshot-rates-actions">
@@ -176,19 +178,19 @@ export function PeriodRatesPanel({
         </div>
 
         <div className="snapshot-rates-grid">
-          {Object.entries(rates)
-            .filter(([currency]) => currency.toUpperCase() !== baseCurrency)
+          {Object.entries({ [baseCurrency]: 0, ...rates })
+            .filter(([currency]) => currency.toUpperCase() !== referenceCurrency)
             .map(([currency, rate]) => (
               <div className="snapshot-rate-field" key={currency}>
                 <div className="snapshot-rate-label">
                   <span>{currency}</span>
                   {toExchangeRateNumber(rate) > 0 && toExchangeRateNumber(rate) < 1 && (
-                    <small style={{ color: '#60a5fa', fontSize: '9px', fontWeight: 700 }}>{baseCurrency} → {currency}</small>
+                    <small style={{ color: '#60a5fa', fontSize: '9px', fontWeight: 700 }}>{referenceCurrency} → {currency}</small>
                   )}
                 </div>
                 <ExchangeRateInput
                   currency={currency}
-                  referenceCurrency={baseCurrency}
+                  referenceCurrency={referenceCurrency}
                   value={rate}
                   onChange={value => onRateChange(currency, value)}
                 />

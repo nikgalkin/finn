@@ -1,14 +1,78 @@
 import type { Balance, FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
-import { convertHistoricalAmount } from './finance.ts';
+import { convertAmount, convertHistoricalAmount } from './finance.ts';
 import { formatFullFlowAmount } from './format.ts';
-import { snapshotFlowPeriod } from './snapshotMonth.ts';
+import { previousCalendarMonth, snapshotFlowPeriod } from './snapshotMonth.ts';
+
+export function groupFlowsByMonth(entries: FlowEntry[]) {
+  const grouped = new Map<string, FlowEntry[]>();
+  for (const entry of entries) {
+    const group = grouped.get(entry.month);
+    if (group) group.push(entry);
+    else grouped.set(entry.month, [entry]);
+  }
+  return grouped;
+}
 
 export const cashFlowBetweenSnapshots = (
-  entries: FlowEntry[], previousMonth: string, currentMonth: string, timing: SnapshotTiming = 'end'
+  byMonth: ReadonlyMap<string, FlowEntry[]>, previousMonth: string, currentMonth: string, timing: SnapshotTiming = 'end'
 ) => {
   const period = snapshotFlowPeriod(previousMonth, currentMonth, timing);
-  return { period, entries: entries.filter(entry => entry.month >= period.fromMonth && entry.month <= period.toMonth) };
+  const { fromMonth, toMonth } = period;
+  if (fromMonth === toMonth) return { period, entries: byMonth.get(toMonth) ?? [] };
+
+  // Keep journal order across gaps in the snapshot history.
+  const entries: FlowEntry[] = [];
+  for (let month = toMonth; month && month >= fromMonth; month = previousCalendarMonth(month)) {
+    for (const entry of byMonth.get(month) ?? []) entries.push(entry);
+  }
+  return { period, entries };
 };
+
+// Snapshots are chronological. The journal is newest first within each month.
+export function buildCashFlowCharts(
+  snapshots: ParsedSnapshot[], byMonth: ReadonlyMap<string, FlowEntry[]>, baseCurrency: string
+) {
+  const cashFlowEventsData = [];
+  const cashFlowMonthlyData = [];
+  const savingsRates: (number | null)[] = [];
+  for (const { month, data } of snapshots) {
+    const rows = byMonth.get(month) ?? [];
+    let income = 0, spending = 0, taxes = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const entry = rows[i];
+      if (entry.entryType === 'transfer') continue;
+      const incoming = entry.direction === 'in';
+      const grossAmount = convertAmount(entry.amount, entry.currency, baseCurrency, data.rates);
+      const taxAmount = incoming ? grossAmount * entry.taxRate / 100 : 0;
+      if (incoming) {
+        income += grossAmount;
+        taxes -= taxAmount;
+      } else {
+        spending -= grossAmount;
+      }
+
+      const amount = incoming ? grossAmount - taxAmount : -grossAmount;
+      if (amount === 0) continue;
+      cashFlowEventsData.push({
+        id: entry.id, month, amount, magnitude: Math.abs(amount), direction: entry.direction,
+        category: entry.category || (incoming ? 'Income' : 'Other spending'),
+        counterparty: entry.counterparty, comment: entry.comment, grossAmount, taxAmount,
+        fill: incoming ? 'var(--cash-flow-income)' : 'var(--cash-flow-spending)'
+      });
+    }
+    const afterTax = income + taxes;
+    const saved = afterTax + spending;
+    const rate = afterTax > 0 ? saved / afterTax * 100 : null;
+    savingsRates.push(rate);
+    const recent = savingsRates.slice(-3).filter((rate): rate is number => rate !== null && Number.isFinite(rate));
+    cashFlowMonthlyData.push({
+      month, 'Gross incoming': income, 'After-tax income': afterTax, Spending: spending, Taxes: taxes,
+      'Net saved': saved, 'Savings rate': rate,
+      '3M average': recent.length ? recent.reduce((sum, value) => sum + value, 0) / recent.length : null
+    });
+  }
+  return { cashFlowMonthlyData, cashFlowEventsData };
+}
 
 export type FlowPeriodSeed = Omit<FlowEntry, 'id' | 'month'>;
 
@@ -20,12 +84,11 @@ export const sortFlowEntries = (entries: FlowEntry[]) => [...entries].sort((left
 
 export const updateFlowJournal = (previous: FlowEntry[], { entries, month }: FlowJournalUpdate) => month === undefined
   ? entries
-  : [...previous.filter(entry => entry.month !== month), ...entries];
+  : sortFlowEntries([...previous.filter(entry => entry.month !== month), ...entries]);
 
 export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmount'> & {
   clientID: string;
   id?: number;
-  reviewRecovered?: true;
   amount: number | string;
   taxRate: number | string;
   toAmount: number | string;
@@ -41,20 +104,8 @@ export function hasSameCurrencyTransferMismatch({
     && formatFullFlowAmount(sent, currency) !== formatFullFlowAmount(received, currency);
 }
 
-export const withFlowEntryDefaults = (entry: FlowEntry): FlowEntry => ({
-  ...entry,
-  entryType: entry.entryType || 'external',
-  account: entry.account || '',
-  tag: entry.tag || '',
-  taxRate: entry.taxRate || 0,
-  toAccount: entry.toAccount || '',
-  toTag: entry.toTag || '',
-  toCurrency: entry.toCurrency || '',
-  toAmount: entry.toAmount || 0
-});
-
 export const flowEntryToPeriodDraft = (entry: FlowEntry): FlowPeriodDraft => {
-  const { month: _month, ...draft } = withFlowEntryDefaults(entry);
+  const { month: _month, ...draft } = entry;
   return {
     ...draft,
     clientID: `entry-${draft.id}`,
@@ -86,7 +137,7 @@ export function normalizeFlowMovement(entry: FlowPeriodSeed): FlowPeriodSeed {
   };
 }
 
-export const serializeFlowPeriodEntry = ({ clientID: _clientID, reviewRecovered: _reviewRecovered, ...draft }: FlowPeriodDraft) => ({
+export const serializeFlowPeriodEntry = ({ clientID: _clientID, ...draft }: FlowPeriodDraft) => ({
   ...draft,
   amount: Number(draft.amount),
   taxRate: draft.entryType === 'external' && draft.direction === 'in' ? Number(draft.taxRate) : 0,
@@ -261,7 +312,7 @@ export function filterTransferDetails(entries: FlowEntry[], side: 'from' | 'to',
 
 export const calculateFlowTax = (
   entry: Pick<FlowEntry, 'entryType' | 'direction' | 'amount' | 'taxRate'>
-) => entry.entryType !== 'transfer' && entry.direction === 'in' ? entry.amount * (entry.taxRate || 0) / 100 : 0;
+) => entry.entryType !== 'transfer' && entry.direction === 'in' ? entry.amount * ((entry.taxRate || 0) / 100) : 0;
 
 export const copyFlowPeriodEntries = (entries: FlowEntry[], month: string): FlowPeriodSeed[] => entries
   .filter(entry => entry.month === month && entry.entryType !== 'transfer')
