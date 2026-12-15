@@ -29,7 +29,7 @@ Run Finn normally at least once to initialize your database. Configure the MCP c
 
 ## Anonymize account names
 
-By default, MCP shows real account names. To use aliases for organization and account names, set the following option in your Finn configuration file and restart the MCP connection.
+By default, MCP shows real account and counterparty names and Cash Flow comments. To use aliases, hide comments and restrict Cash Flow details to one month per request, enable anonymization in your Finn configuration file and restart the MCP connection.
 
 ```yaml
 mcp:
@@ -38,15 +38,21 @@ mcp:
 
 Only the configuration file controls anonymization. The setting applies to every client using that file, both with `finn mcp` and `finn mcp --write`. Remove any old anonymization flags from the client arguments. Older files with `mcp.account_aliases: true` still enable aliases.
 
-In **Settings → Organizations**, enter an optional **Anonymized name** such as `Main Bank` or `Savings` and save. Names must be unique across active and archived organizations and cannot match any configured organization name. Matching ignores capitalization and surrounding spaces.
+To use the same aliases across connections, save them in Finn.
+
+- In **Settings → Organizations**, enter an **Anonymized name** such as `Main Bank` or `Savings`. The list includes archived organizations.
+- In **Settings → Cash Flow → Sources & recipients**, enter an **MCP alias** such as `Work`. Add a new counterparty here before using it through MCP.
+
+Within each list, aliases must be unique and must differ from every configured name. Matching ignores capitalization and surrounding spaces.
 
 Changes to saved aliases take effect on the next tool call. Finn generates a temporary alias for each remaining name, including names found only in past snapshots or the journal. Temporary aliases are stable within a connection. Look them up again after reconnecting.
 
 - `list_accounts`, `get_snapshot` and `get_cash_flow` use the same aliases for both sides of a transfer.
-- Use only aliases for `account` and `toAccount` in `prepare_cash_flow`. Finn resolves them locally before checking duplicates. The preview displays aliases. Unknown names require clarification.
+- Use aliases for `account`, `toAccount` and `counterparty` in `prepare_cash_flow`. Look up configured sources and recipients with `list_counterparties`. You can reuse a temporary alias from a journal entry in the same connection. Finn resolves aliases locally before applying tax defaults and checking duplicates. Unknown names require clarification.
 - `add_cash_flow` stores the original names in the journal. If a mapping changes after the preview, prepare and approve the batch again.
+- Finn omits `comment` from journal results, previews and validation issues. Existing comments stay in Finn. A comment supplied to `prepare_cash_flow` still participates in duplicate matching and is saved on confirmation.
 
-**Scope** — Only organization and account fields are substituted. Amounts, currencies, tags, categories, counterparties and comments remain visible, including any names written in those fields. Content shared directly with the AI client, such as screenshots, is outside Finn’s control.
+**Scope** — Amounts, currencies, tags and categories remain visible, including names written in those fields. Content shared directly with the AI client, such as screenshots or text you ask it to save, is outside Finn’s control.
 
 ## Tools
 
@@ -55,7 +61,8 @@ Changes to saved aliases take effect on the next tool call. Finn generates a tem
 | `net_worth_history` | Returns totals and exchange-rate effects for the latest six snapshots or an explicit month range. |
 | `get_snapshot` | Returns account names, currencies, amounts and tags for the requested month or the latest snapshot. |
 | `list_accounts` | Lists exact account names and their latest known currencies and tags. Accepts an optional currency filter. |
-| `get_cash_flow` | Returns totals by currency and up to 25 entries per page for a month, a range of months, or the full journal. Supports filters and sorting by amount. |
+| `list_counterparties` | Lists aliases for configured sources and recipients. Available when anonymization is on. |
+| `get_cash_flow` | Returns totals by currency for a month, a range or the full journal. Optional details support filters, sorting and pages of up to 25 entries. |
 | `prepare_cash_flow` | Validates a complete batch and previews taxes, amounts and duplicate decisions for each movement. |
 | `add_cash_flow` | Adds the approved draft to the journal using its ID. |
 
@@ -71,15 +78,19 @@ Cash Flow records use calendar months. Send `fromMonth` and `toMonth` in `YYYY-M
 
 `earliestMonth` and `latestMonth` report the first and last months with any records across the full journal, even when the selected period has no entries. Months between those bounds may be empty.
 
-When you only need totals, set `limit` to `1`. For example, `{"allMonths":true,"limit":1}` returns one entry alongside counts and totals for the entire journal. The default page size is 25.
+For totals alone in either mode, use `{"allMonths":true,"includeEntries":false}`. The response contains counts, totals by currency and period information. Finn skips the query for individual entries and omits both `entries` and `nextAfterId`.
 
-For the five largest recorded expenses from March through August 2026, use these arguments with `get_cash_flow`.
+With anonymization enabled, **totals are the default**. To read individual entries, set `includeEntries` to `true` for one calendar month. Omitting the period selects the latest month with entries. Finn rejects detail requests for `allMonths` or any range spanning multiple months. This limit applies per request. A client can still request different months separately.
+
+Without anonymization, entries are included by default for any period. In both modes, `limit` controls page size only (1–25, default 25). Use `includeEntries` to choose whether to return entries.
+
+For the five largest recorded expenses in July 2026, use these arguments with `get_cash_flow`.
 
 ```json
-{"fromMonth":"2026-03","toMonth":"2026-08","kind":"expense","sort":"amount_desc","limit":5}
+{"month":"2026-07","includeEntries":true,"kind":"expense","sort":"amount_desc","limit":5}
 ```
 
-The expense filter excludes internal transfers and currency exchanges. Amount sorting groups entries by currency and orders each group from largest to smallest. Supply `currency` to rank one currency. Totals and counts cover the full filtered selection. To read the next page, pass `nextAfterId` as `afterId` with the same period, filters, and sort.
+The expense filter excludes internal transfers and currency exchanges. Amount sorting groups entries by currency and orders each group from largest to smallest. Supply `currency` to rank one currency. Totals and counts cover the full filtered selection. To read the next page, pass `nextAfterId` as `afterId` with `includeEntries: true` and the same explicit period, filters and sort.
 
 ### Preview a movement
 

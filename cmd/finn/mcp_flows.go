@@ -12,32 +12,33 @@ import (
 
 type mcpCashFlowInput struct {
 	mcpCashFlowPeriod
-	Kind     string `json:"kind,omitempty" jsonschema:"Filter to income, expense, or transfer. Expenses exclude transfers. Omit for all kinds."`
-	Currency string `json:"currency,omitempty" jsonschema:"Filter by journal currency such as RUB, USD or EUR. For a transfer this is the sent currency."`
-	Sort     string `json:"sort,omitempty" jsonschema:"Use amount_desc to sort largest first within each currency. Omit for entry ID order."`
-	Limit    int    `json:"limit,omitempty" jsonschema:"Page size (1–25, default 25). Use 1 for totals alone. Totals always cover the full selection."`
-	AfterID  int64  `json:"afterId,omitempty" jsonschema:"Copy nextAfterId and repeat the same explicit period, filters and sort for the next page."`
+	IncludeEntries *bool  `json:"includeEntries,omitempty" jsonschema:"Set false for totals only. With anonymization, totals are the default and true requires a single month."`
+	Kind           string `json:"kind,omitempty" jsonschema:"Filter to income, expense, or transfer. Expenses exclude transfers. Omit for all kinds."`
+	Currency       string `json:"currency,omitempty" jsonschema:"Filter by journal currency such as RUB, USD or EUR. For a transfer this is the sent currency."`
+	Sort           string `json:"sort,omitempty" jsonschema:"Use amount_desc to sort largest first within each currency. Omit for entry ID order."`
+	Limit          int    `json:"limit,omitempty" jsonschema:"Page size for entries (1–25, default 25). Does not affect totals or enable details."`
+	AfterID        int64  `json:"afterId,omitempty" jsonschema:"Copy nextAfterId and repeat the same explicit period, filters and sort for the next page."`
 }
 
 type mcpCashFlowPeriod struct {
 	Month     string `json:"month,omitempty" jsonschema:"One month (YYYY-MM). Omit period fields for the latest month with entries."`
 	FromMonth string `json:"fromMonth,omitempty" jsonschema:"First month inclusive (YYYY-MM). Supply with toMonth for a range."`
 	ToMonth   string `json:"toMonth,omitempty" jsonschema:"Last month inclusive (YYYY-MM). Supply with fromMonth for a range."`
-	AllMonths bool   `json:"allMonths,omitempty" jsonschema:"Set true to include the full journal when the question spans all history."`
+	AllMonths bool   `json:"allMonths,omitempty" jsonschema:"Select the full journal. With anonymization only totals are available."`
 }
 
 type mcpFlowFields struct {
 	Month        string  `json:"month" jsonschema:"Entry month in YYYY-MM format."`
 	EntryType    string  `json:"entryType,omitempty" jsonschema:"Use external (default), transfer or exchange. Exchanges are stored as transfers."`
 	Direction    string  `json:"direction,omitempty" jsonschema:"Use in for income and out for expenses."`
-	Counterparty string  `json:"counterparty,omitempty" jsonschema:"Source or recipient name for external entries."`
+	Counterparty string  `json:"counterparty,omitempty" jsonschema:"Source or recipient for external entries. With anonymization use only a counterparty alias."`
 	Account      string  `json:"account,omitempty" jsonschema:"Finn account name or alias. Required for transfers."`
 	Tag          string  `json:"tag,omitempty"`
 	Currency     string  `json:"currency" jsonschema:"Currency code, such as USD, EUR or RUB."`
 	Amount       float64 `json:"amount" jsonschema:"Positive amount sent or received. Use gross income before tax."`
 	TaxRate      float64 `json:"taxRate" jsonschema:"Tax percentage on income, from 0 to 100."`
 	Category     string  `json:"category,omitempty"`
-	Comment      string  `json:"comment,omitempty"`
+	Comment      string  `json:"comment,omitempty" jsonschema:"With anonymization a supplied comment is saved but hidden from all responses."`
 	ToAccount    string  `json:"toAccount,omitempty" jsonschema:"Receiving account for an internal transfer."`
 	ToTag        string  `json:"toTag,omitempty"`
 	ToCurrency   string  `json:"toCurrency,omitempty" jsonschema:"Currency received for an internal transfer."`
@@ -62,7 +63,7 @@ type mcpCashFlow struct {
 	Count         int                          `json:"count"`
 	TransferCount int                          `json:"transferCount"`
 	ByCurrency    map[string]mcpCashFlowTotals `json:"byCurrency"`
-	Entries       []mcpFlowRow                 `json:"entries"`
+	Entries       []mcpFlowRow                 `json:"entries,omitempty"`
 	NextAfterID   int64                        `json:"nextAfterId,omitempty"`
 }
 
@@ -79,6 +80,16 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	if hasRange && (!flowMonthPattern.MatchString(period.FromMonth) || !flowMonthPattern.MatchString(period.ToMonth) || period.FromMonth > period.ToMonth) {
 		return nil, mcpCashFlow{}, errors.New("supply fromMonth and toMonth in YYYY-MM format with fromMonth no later than toMonth")
+	}
+	includeEntries := f.aliases == nil
+	if input.IncludeEntries != nil {
+		includeEntries = *input.IncludeEntries
+	}
+	if f.aliases != nil && includeEntries && (period.AllMonths || period.FromMonth != period.ToMonth) {
+		return nil, mcpCashFlow{}, errors.New("anonymized entries are available for one month only. Set includeEntries to false for totals across months")
+	}
+	if !includeEntries && input.AfterID != 0 {
+		return nil, mcpCashFlow{}, errors.New("afterId requires includeEntries=true")
 	}
 	if input.AfterID < 0 || (input.AfterID != 0 && !hasMonth && !hasRange && !period.AllMonths) {
 		return nil, mcpCashFlow{}, errors.New("provide an explicit period and a positive afterId when requesting another page")
@@ -134,7 +145,7 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 		}
 		return " WHERE " + strings.Join(terms, " AND ")
 	}
-	output := mcpCashFlow{mcpCashFlowPeriod: period, EarliestMonth: earliestMonth, LatestMonth: latestMonth, ByCurrency: map[string]mcpCashFlowTotals{}, Entries: []mcpFlowRow{}}
+	output := mcpCashFlow{mcpCashFlowPeriod: period, EarliestMonth: earliestMonth, LatestMonth: latestMonth, ByCurrency: map[string]mcpCashFlowTotals{}}
 	summary, err := tx.QueryContext(ctx, `SELECT currency,count(*),sum(entry_type='transfer'),
         total(CASE WHEN entry_type='external' AND direction='in' THEN amount END),
         total(CASE WHEN entry_type='external' AND direction='in' THEN amount*(tax_rate/100.0) END),
@@ -159,6 +170,9 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	if err := summary.Err(); err != nil {
 		return nil, mcpCashFlow{}, err
+	}
+	if !includeEntries {
+		return nil, output, nil
 	}
 	orderBy := "id"
 	if input.Sort == "amount_desc" {
@@ -194,7 +208,7 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 		entries = entries[:limit]
 		output.NextAfterID = entries[limit-1].ID
 	}
-	names, err := f.loadAccountNames(ctx, tx)
+	names, err := f.loadFlowNames(ctx, tx)
 	if err != nil {
 		return nil, mcpCashFlow{}, err
 	}

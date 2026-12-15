@@ -292,12 +292,12 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		var settings organizationSettings
+		var settings mcpSettings
 		if err := json.Unmarshal([]byte(req.Value), &settings); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid organization settings"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid organization or Cash Flow settings"})
 			return
 		}
-		if _, err := settings.accountNames(nil); err != nil {
+		if _, err := settings.flowNames(&mcpAliases{}); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}

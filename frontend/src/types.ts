@@ -65,6 +65,7 @@ export type CashFlowSettings = {
   enabled: boolean;
   sources: string[];
   taxRates: Record<string, number>;
+  mcpAliases?: Record<string, string>;
   categories: string[];
 };
 

@@ -7,7 +7,7 @@ import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { fetchFlowEntries, readFlowError } from '../lib/flowApi';
 import { API_URL, getTagColor } from '../types';
 import type { FlowDirection, FlowEntry } from '../types';
-import { calculateFlowTax, copyFlowPeriodEntries, groupFlowsByMonth, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
+import { calculateFlowTax, copyFlowPeriodEntries, formatTransferRate, groupFlowsByMonth, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
 import type { FlowPeriodSeed } from '../lib/cashFlow';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
 import { PageLoader } from './components/PageLoader';
@@ -19,8 +19,7 @@ import { FlowNetSummary } from './components/FlowNetSummary';
 import { AppSelect } from './components/AppSelect';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../lib/flowCsv';
 import type { FlowCsvPreview } from '../lib/flowCsv';
-import { orientExchangeRate } from '../lib/finance';
-import { formatCompactFlowAmount, formatExchangeRate, formatFlowAmount, formatFullFlowAmount, formatMonth, getDeltaColor } from '../lib/format';
+import { formatCompactFlowAmount, formatFlowAmount, formatFullFlowAmount, formatMonth, getDeltaColor } from '../lib/format';
 
 type FlowMovementFilter = 'all' | FlowDirection | 'transfer';
 
@@ -45,13 +44,6 @@ const matchesCategory = (entry: FlowEntry, category: string) => (
 const matchesCounterparty = (entry: FlowEntry, counterparty: string) => (
   counterparty === 'all' || (entry.entryType !== 'transfer' && entry.counterparty === counterparty)
 );
-
-const formatTransferRate = (entry: FlowEntry) => {
-  if (entry.currency === entry.toCurrency || entry.amount === 0 || entry.toAmount === 0) return '';
-  const directRate = entry.toAmount / entry.amount;
-  const displayRate = orientExchangeRate(entry.currency, entry.toCurrency, directRate);
-  return `1 ${displayRate.fromCurrency} = ${formatExchangeRate(displayRate.rate)} ${displayRate.toCurrency}`;
-};
 
 const amountParts = (entry: FlowEntry, netAmount: number) => entry.entryType === 'transfer'
   ? [
@@ -696,6 +688,7 @@ export default function CashFlow() {
                                 const tax = calculateFlowTax(entry);
                                 const netAmount = entry.direction === 'in' ? entry.amount - tax : -entry.amount;
                                 const isTransfer = entry.entryType === 'transfer';
+                                const transferRate = formatTransferRate(entry);
                                 const movementColor = isTransfer ? '#60a5fa' : getDeltaColor(netAmount);
                                 return (
                                   <tr key={entry.id}>
@@ -733,7 +726,7 @@ export default function CashFlow() {
                                           )}
                                         </span>
                                       </QuickHoverTooltip>
-                                      {isTransfer && formatTransferRate(entry) && <div className="cash-flow-entry-details">Rate: {formatTransferRate(entry)}</div>}
+                                      {transferRate && <div className="cash-flow-entry-details">Rate: {transferRate}</div>}
                                       {isTransfer && (entry.tag || entry.toTag) && (
                                         <div className="cash-flow-entry-details cash-flow-entry-tags">
                                           <FlowTag tag={entry.tag} />

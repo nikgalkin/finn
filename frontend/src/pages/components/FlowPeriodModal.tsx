@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
 import { API_URL, getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
+import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, formatTransferRate, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
 import { fetchFlowEntries, readFlowError } from '../../lib/flowApi';
@@ -159,9 +159,8 @@ export function FlowPeriodModal({
   const expectedEntries = useRef(entries);
   const unconfirmedDrafts = useRef<readonly FlowPeriodDraft[]>([]);
   const knownBeforeUnconfirmed = useRef(new Set<number>());
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const pendingScrollToEnd = useRef(false);
-  const pendingScrollToDraft = useRef<string | null>(null);
+  const focusedRow = useRef<HTMLDivElement>(null);
+  const [addedDraftID, setAddedDraftID] = useState(() => drafts.find(draft => draft.id === undefined)?.clientID);
   const [validationError, setValidationError] = useState('');
   const [commentEditor, setCommentEditor] = useState<{ clientID: string; text: string } | null>(null);
   const [copiedPrevious, setCopiedPrevious] = useState(false);
@@ -256,15 +255,15 @@ export function FlowPeriodModal({
     }
   };
 
-  useEffect(() => {
-    if (!focusEntryID) return;
-    const timer = window.setTimeout(() => {
-      const row = document.getElementById(`flow-period-entry-${focusEntryID}`);
-      row?.focus({ preventScroll: true });
-      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }, 50);
-    return () => window.clearTimeout(timer);
-  }, [focusEntryID]);
+  useLayoutEffect(() => {
+    const row = focusedRow.current;
+    if (!row) return;
+    // Skip the type buttons and help icons. The first selector is From/To or the source account.
+    const firstField = addedDraftID ? row.querySelector<HTMLElement>('[role="combobox"]') : null;
+    (firstField ?? row).focus({ preventScroll: true });
+    const tallRow = row.clientHeight > (row.parentElement?.clientHeight ?? 0);
+    row.scrollIntoView({ block: tallRow ? 'start' : addedDraftID ? 'nearest' : 'center', inline: 'start' });
+  }, [addedDraftID, focusEntryID]);
 
   useBodyScrollLock();
   useCloseOnEscape(requestClose, {
@@ -275,22 +274,10 @@ export function FlowPeriodModal({
     stopImmediatePropagation: false
   });
 
-  useEffect(() => {
-    if (pendingScrollToDraft.current) {
-      document.getElementById(`flow-period-draft-${pendingScrollToDraft.current}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      pendingScrollToDraft.current = null;
-    }
-    if (!pendingScrollToEnd.current) return;
-    pendingScrollToEnd.current = false;
-
-    const container = listRef.current;
-    if (!container || container.scrollTop + container.clientHeight >= container.scrollHeight - 1) return;
-    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
-  }, [drafts.length]);
-
   const addDraft = () => {
-    pendingScrollToEnd.current = true;
-    setDrafts(current => [...current, emptyDraft(defaultCurrency)]);
+    const draft = emptyDraft(defaultCurrency);
+    setDrafts(current => [...current, draft]);
+    setAddedDraftID(draft.clientID);
     setValidationError('');
   };
 
@@ -298,8 +285,8 @@ export function FlowPeriodModal({
     if (saving) return;
     const { id: _id, ...values } = draft;
     const copy = { ...values, clientID: draftID() };
-    pendingScrollToDraft.current = copy.clientID;
     setDrafts(current => current.flatMap(item => item.clientID === draft.clientID ? [item, copy] : [item]));
+    setAddedDraftID(copy.clientID);
     setValidationError('');
   };
 
@@ -321,11 +308,12 @@ export function FlowPeriodModal({
 
   const copyPrevious = () => {
     if (!copyPreviousEntries?.length || copiedPrevious || saving) return;
-    pendingScrollToEnd.current = true;
+    const copies = copyPreviousEntries.map(seedToDraft);
     setDrafts(current => [
       ...(current.length === 1 && isUntouchedBlankDraft(current[0], defaultCurrency) ? [] : current),
-      ...copyPreviousEntries.map(seedToDraft)
+      ...copies
     ]);
+    setAddedDraftID(copies[0].clientID);
     setCopiedPrevious(true);
     setValidationError('');
   };
@@ -395,7 +383,8 @@ export function FlowPeriodModal({
   const renderEditor = () => {
     const rows = drafts.map(draft => ({
       draft,
-      focused: focusEntryID !== undefined && draft.id === focusEntryID,
+      focused: addedDraftID ? draft.clientID === addedDraftID : focusEntryID !== undefined && draft.id === focusEntryID,
+      transferRate: formatTransferRate(draft),
       source: balanceOptionsFor(draft.account, draft.tag, draft.currency),
       destination: draft.entryType === 'transfer'
         ? balanceOptionsFor(draft.toAccount, draft.toTag, draft.toCurrency)
@@ -453,14 +442,15 @@ export function FlowPeriodModal({
           </div>
         </div>
 
-        <div className="cash-flow-period-list" ref={listRef} inert={saving}>
+        <div className="cash-flow-period-list" inert={saving}>
           {drafts.length === 0 ? (
             <div className="cash-flow-period-empty">This month will be empty after saving.</div>
-          ) : rows.map(({ draft, focused, source, destination }, index) => (
+          ) : rows.map(({ draft, focused, source, destination, transferRate }, index) => (
             <div
               key={draft.clientID}
+              ref={focused ? focusedRow : undefined}
               id={draft.id ? `flow-period-entry-${draft.id}` : `flow-period-draft-${draft.clientID}`}
-              className={`cash-flow-period-row${draft.entryType === 'transfer' ? ' is-transfer' : ''}${focused ? ' is-focused' : ''}`}
+              className={`cash-flow-period-row${draft.entryType === 'transfer' ? ' is-transfer' : ''}${draft.id === undefined ? ' is-new' : ''}${focused ? ' is-focused' : ''}`}
               tabIndex={focused ? -1 : undefined}
             >
               <div className="cash-flow-period-row-number">{index + 1}</div>
@@ -504,6 +494,7 @@ export function FlowPeriodModal({
                   <div className="cash-flow-field cash-flow-period-received">
                     <span className="cash-flow-period-received-label">
                       Received
+                      {transferRate && <small className="cash-flow-transfer-rate">{transferRate}</small>}
                       <TransferAmountWarning entry={draft} announce />
                       {!draft.id && (
                         <button

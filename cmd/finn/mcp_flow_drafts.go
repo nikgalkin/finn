@@ -53,12 +53,12 @@ type mcpFlowPreview struct {
 }
 
 type cashFlowDraft struct {
-	id       string
-	expires  time.Time
-	entries  []FlowEntryRequest
-	matches  []flowMatch
-	toInsert []FlowEntryRequest
-	accounts map[string]string
+	id                       string
+	expires                  time.Time
+	entries                  []FlowEntryRequest
+	matches                  []flowMatch
+	toInsert                 []FlowEntryRequest
+	accounts, counterparties map[string]string
 }
 
 // Multiply the decimal amounts from the request before converting to SQLite REAL.
@@ -112,12 +112,7 @@ func (f *finnMCP) prepareCashFlow(ctx context.Context, request *mcp.CallToolRequ
 	if len(input.Entries) == 0 || len(input.Entries) > 50 {
 		return nil, preview, errors.New("provide 1 to 50 complete Cash Flow entries")
 	}
-	var settings struct {
-		organizationSettings
-		CashFlow struct {
-			TaxRates map[string]float64 `json:"taxRates"`
-		} `json:"cashFlow"`
-	}
+	var settings mcpSettings
 	if f.aliases != nil || slices.ContainsFunc(input.Entries, func(r mcpFlowInputRow) bool {
 		return r.TaxRate == nil && strings.EqualFold(strings.TrimSpace(r.Direction), "in")
 	}) {
@@ -125,27 +120,34 @@ func (f *finnMCP) prepareCashFlow(ctx context.Context, request *mcp.CallToolRequ
 			return nil, preview, err
 		}
 	}
-	var names *accountNames
-	var accounts map[string]string
+	var names flowNames
+	var accounts, counterparties map[string]string
 	if f.aliases != nil {
 		var err error
-		names, err = settings.accountNames(f.aliases)
+		names, err = settings.flowNames(f.aliases)
 		if err != nil {
 			return nil, preview, err
 		}
 		accounts = make(map[string]string)
+		counterparties = make(map[string]string)
 	}
 	entries := make([]FlowEntryRequest, len(input.Entries))
 	for i, row := range input.Entries {
 		inputRow := row
-		if names != nil {
-			account, sourceOK := names.resolve(row.Account)
-			toAccount, destinationOK := names.resolve(row.ToAccount)
-			if !sourceOK || !destinationOK {
-				// Never echo an unrecognized account name back to the client.
-				row.Account, row.ToAccount = "", ""
+		if f.aliases != nil {
+			// Issues must never echo private text or unrecognized names.
+			inputRow.Comment = ""
+			account, sourceOK := names.accounts.resolve(row.Account)
+			toAccount, destinationOK := names.accounts.resolve(row.ToAccount)
+			counterparty, partyOK := names.counterparties.resolve(row.Counterparty)
+			if !sourceOK || !destinationOK || !partyOK {
+				inputRow.Account, inputRow.ToAccount, inputRow.Counterparty = "", "", ""
+				message := "Unknown account alias. Use list_accounts and submit the batch again."
+				if !partyOK {
+					message = "Unknown counterparty alias. Use list_counterparties and submit the batch again."
+				}
 				preview.Issues = append(preview.Issues, mcpFlowIssue{
-					Row: i + 1, Message: "Unknown account alias. Use list_accounts and submit the batch again.", Entry: row,
+					Row: i + 1, Message: message, Entry: inputRow,
 				})
 				continue
 			}
@@ -155,7 +157,10 @@ func (f *finnMCP) prepareCashFlow(ctx context.Context, request *mcp.CallToolRequ
 			if toAccount != "" {
 				accounts[row.ToAccount] = toAccount
 			}
-			row.Account, row.ToAccount = account, toAccount
+			if counterparty != "" {
+				counterparties[row.Counterparty] = counterparty
+			}
+			row.Account, row.ToAccount, row.Counterparty = account, toAccount, counterparty
 		}
 		entry, issue := row.normalize(settings.CashFlow.TaxRates)
 		if issue != "" {
@@ -202,7 +207,8 @@ func (f *finnMCP) prepareCashFlow(ctx context.Context, request *mcp.CallToolRequ
 	preview.Message = "Show the entries and their actions to the user for approval before saving."
 	preview.DraftID = rand.Text()
 	f.drafts[request.Session] = cashFlowDraft{
-		id: preview.DraftID, expires: now.Add(time.Hour), entries: entries, matches: matches, toInsert: toInsert, accounts: accounts,
+		id: preview.DraftID, expires: now.Add(time.Hour), entries: entries, matches: matches, toInsert: toInsert,
+		accounts: accounts, counterparties: counterparties,
 	}
 	return nil, preview, nil
 }
@@ -234,16 +240,14 @@ func (f *finnMCP) saveCashFlowDraft(ctx context.Context, owner *mcp.ServerSessio
 		return mcpCashFlowAddResult{}, err
 	}
 	defer tx.Rollback()
-	if len(draft.accounts) > 0 {
-		names, err := f.loadAccountNames(ctx, tx)
+	if len(draft.accounts) > 0 || len(draft.counterparties) > 0 {
+		names, err := f.loadFlowNames(ctx, tx)
 		if err != nil {
 			return mcpCashFlowAddResult{}, err
 		}
-		for alias, original := range draft.accounts {
-			if name, ok := names.resolve(alias); !ok || name != original {
-				delete(f.drafts, owner)
-				return mcpCashFlowAddResult{Status: "not_applied", Message: "Account aliases changed. Prepare and confirm a new preview."}, nil
-			}
+		if !names.accounts.matches(draft.accounts) || !names.counterparties.matches(draft.counterparties) {
+			delete(f.drafts, owner)
+			return mcpCashFlowAddResult{Status: "not_applied", Message: "Cash Flow aliases changed. Prepare and confirm a new preview."}, nil
 		}
 	}
 	matches, err := findFlowMatches(ctx, tx, draft.entries, true)

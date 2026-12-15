@@ -106,7 +106,7 @@ type mcpOptions struct {
 }
 
 type finnMCP struct {
-	aliases *automaticAliases
+	aliases *mcpAliases
 	db      *sql.DB
 	mu      sync.Mutex
 	drafts  map[*mcp.ServerSession]cashFlowDraft
@@ -120,10 +120,12 @@ func newMCPServer(db *sql.DB, opts mcpOptions) *mcp.Server {
 		dataset = "This server is connected to Finn's fictional demo database."
 	}
 	instructions := dataset + " Snapshots are read-only."
+	flowDescription := "Read Cash Flow totals and journal entries for a month, a fromMonth/toMonth range, or allMonths. Set includeEntries=false for totals alone."
 	finn := &finnMCP{db: db, drafts: make(map[*mcp.ServerSession]cashFlowDraft)}
 	if opts.anonymizeAccountNames {
-		finn.aliases = &automaticAliases{byName: make(map[string]string), byAlias: make(map[string]string)}
-		instructions += " Account name anonymization is on. Use only aliases in account and toAccount. Look them up with list_accounts. Other fields, including comments and counterparties, are visible."
+		finn.aliases = &mcpAliases{accounts: newAutomaticAliases("Account"), counterparties: newAutomaticAliases("Counterparty")}
+		instructions += " Anonymization is on. Use only aliases from list_accounts for account and toAccount and from list_counterparties or journal entries for counterparty. Comments are hidden in responses. Amounts, categories and tags remain visible."
+		flowDescription = "Read Cash Flow totals for a month, a fromMonth/toMonth range, or allMonths. Only request details with includeEntries=true for a single month when needed. Omit the period for the latest month."
 	}
 	if opts.write {
 		instructions += " Clarify missing or uncertain values with the user before calling prepare_cash_flow. Show the preview, including taxes and repeats, and get explicit approval before calling add_cash_flow."
@@ -143,8 +145,14 @@ func newMCPServer(db *sql.DB, opts mcpOptions) *mcp.Server {
 		Name: "list_accounts", Description: "List configured account names with currencies and tags from the latest snapshot. Optionally filter by currency. Ask the user about ambiguous names.",
 		Annotations: readOnly,
 	}, finn.listAccounts)
+	if opts.anonymizeAccountNames {
+		mcp.AddTool(server, &mcp.Tool{
+			Name: "list_counterparties", Description: "List aliases for configured Cash Flow sources and recipients. Ask the user which alias to use if unclear.",
+			Annotations: readOnly,
+		}, finn.listCounterparties)
+	}
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "get_cash_flow", Description: "Read journal entries and totals for a month, a fromMonth/toMonth range, or allMonths. For totals alone use limit=1. For top expenses use kind=expense and sort=amount_desc within a currency.",
+		Name: "get_cash_flow", Description: flowDescription + " For top expenses use includeEntries=true, kind=expense and sort=amount_desc within a currency.",
 		Annotations: readOnly,
 	}, finn.getCashFlow)
 	if opts.write {

@@ -34,7 +34,7 @@ A tour of the app: monthly snapshots, multi-currency balances, and the analytics
 * **Math in inputs:** Enter expressions such as `15000 + 5000` directly in a balance field
 * **Local and private:** Store all data locally in SQLite, with no cloud sync or telemetry. The only outbound request is the optional exchange-rate fetch, which asks a public currency API for the rates of the currencies you track and never sends your balances
 * **Multi-target backups:** Create raw backups or ones encrypted with authenticated AES-256-GCM in multiple local or cloud-synced folders, each with its own retention policy
-* **Local MCP server:** Connect an AI client to Finn to read net worth, snapshots, and Cash Flow. You can [anonymize account names](docs/mcp.md#anonymize-account-names). Enable writes to add confirmed movements from a request or screenshot to the Cash Flow journal. Snapshots stay read-only over MCP.
+* **Local MCP server** — Connect an AI client to Finn to read net worth, snapshots, and Cash Flow. [Anonymization](docs/mcp.md#anonymize-account-names) replaces account and counterparty names with aliases, hides comments and limits journal details to one month per request. Enable writes to add confirmed movements from a request or screenshot to the Cash Flow journal. Snapshots stay read-only over MCP.
 * **Data utilities:** Scan data health, inspect and verify restore points, and export selected periods as portable JSON or a CSV bundle
 * **SQL editor:** Fix data directly when the UI is the long way round — click any result cell to build an `UPDATE` for it, including ranges and JSON fields, then dry run it to see what would change before anything is saved
 

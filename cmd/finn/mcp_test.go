@@ -29,7 +29,7 @@ func openMCPTestSession(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 	return session
 }
 
-func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name string, input any) T {
+func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name string, input any, forbidden ...string) T {
 	t.Helper()
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: input})
 	if err != nil {
@@ -37,6 +37,19 @@ func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name strin
 	}
 	if result.IsError {
 		t.Fatalf("%s: %+v", name, result.Content)
+	}
+	if len(forbidden) > 0 {
+		// Inspect both text and structured content before decoding drops extra fields.
+		wire, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := strings.ToLower(string(wire))
+		for _, value := range forbidden {
+			if strings.Contains(body, strings.ToLower(value)) {
+				t.Fatalf("%s exposed %q in %s", name, value, wire)
+			}
+		}
 	}
 	raw, err := json.Marshal(result.StructuredContent)
 	if err != nil {

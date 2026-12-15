@@ -1,6 +1,7 @@
 import type { Balance, FlowEntry, ParsedSnapshot, SnapshotTiming } from '../types';
-import { convertAmount, convertHistoricalAmount } from './finance.ts';
-import { formatFullFlowAmount } from './format.ts';
+import { convertAmount, convertHistoricalAmount, orientExchangeRate } from './finance.ts';
+import { formatExchangeRate, formatFullFlowAmount } from './format.ts';
+import { parseNumberExpression } from './numberExpression.ts';
 import { previousCalendarMonth, snapshotFlowPeriod } from './snapshotMonth.ts';
 
 export function groupFlowsByMonth(entries: FlowEntry[]) {
@@ -94,9 +95,21 @@ export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmo
   toAmount: number | string;
 };
 
-export function hasSameCurrencyTransferMismatch({
-  entryType, currency, toCurrency, amount, toAmount
-}: Pick<FlowPeriodDraft, 'entryType' | 'currency' | 'toCurrency' | 'amount' | 'toAmount'>) {
+type TransferAmounts = Pick<FlowPeriodDraft, 'entryType' | 'currency' | 'toCurrency' | 'amount' | 'toAmount'>;
+
+export function formatTransferRate({ entryType, currency, toCurrency, amount, toAmount }: TransferAmounts) {
+  if (entryType !== 'transfer' || !currency || !toCurrency || currency === toCurrency) return '';
+  // Saved drafts can contain scientific notation. Live input also accepts expressions and decimal commas.
+  const numeric = (value: string | number) => Number.isFinite(Number(value)) ? Number(value) : parseNumberExpression(value);
+  const sent = numeric(amount);
+  const received = numeric(toAmount);
+  if (sent === null || sent <= 0 || received === null || received <= 0) return '';
+  const quote = orientExchangeRate(currency, toCurrency, received / sent);
+  if (!Number.isFinite(quote.rate) || quote.rate <= 0) return '';
+  return `1 ${quote.fromCurrency} = ${formatExchangeRate(quote.rate)} ${quote.toCurrency}`;
+}
+
+export function hasSameCurrencyTransferMismatch({ entryType, currency, toCurrency, amount, toAmount }: TransferAmounts) {
   if (entryType !== 'transfer' || !currency || currency !== toCurrency) return false;
   const sent = Number(amount);
   const received = Number(toAmount);

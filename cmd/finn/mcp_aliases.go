@@ -13,6 +13,15 @@ type organizationSettings struct {
 	Organizations []configuredOrganization `json:"organizations"`
 }
 
+type mcpSettings struct {
+	organizationSettings
+	CashFlow struct {
+		Sources    []string           `json:"sources"`
+		MCPAliases map[string]string  `json:"mcpAliases"`
+		TaxRates   map[string]float64 `json:"taxRates"`
+	} `json:"cashFlow"`
+}
+
 type configuredOrganization struct {
 	Name       string `json:"name"`
 	ArchivedAt string `json:"archivedAt"`
@@ -28,51 +37,96 @@ func (org *configuredOrganization) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*fields)(org))
 }
 
-func accountKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+func aliasKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-// Automatic aliases live only for this stdio connection. They also cover
-// historical names that have never appeared in the organization settings.
+// Automatic aliases live only for this stdio connection. Accounts and
+// counterparties have separate mappings even when their real names match.
 type automaticAliases struct {
 	mu              sync.Mutex
+	prefix          string
 	byName, byAlias map[string]string
 }
 
+func newAutomaticAliases(prefix string) *automaticAliases {
+	return &automaticAliases{prefix: prefix, byName: make(map[string]string), byAlias: make(map[string]string)}
+}
+
+type mcpAliases struct {
+	accounts, counterparties *automaticAliases
+}
+
 // Explicit aliases are read from settings on each call, including confirmation.
-type accountNames struct {
-	byName  map[string]configuredOrganization
+type configuredName struct {
+	name, alias string
+}
+
+type nameAliases struct {
+	byName  map[string]configuredName
 	byAlias map[string]string
 	auto    *automaticAliases
 }
 
-func (s organizationSettings) accountNames(auto *automaticAliases) (*accountNames, error) {
-	names := &accountNames{byName: make(map[string]configuredOrganization), byAlias: make(map[string]string), auto: auto}
-	for _, org := range s.Organizations {
-		name, alias := strings.TrimSpace(org.Name), strings.TrimSpace(org.MCPAlias)
-		key := accountKey(name)
-		if key == "" && alias == "" {
-			continue
-		}
-		if _, exists := names.byName[key]; key == "" || exists {
-			return nil, errors.New("MCP aliases require distinct organization names")
-		}
-		org.Name, org.MCPAlias = name, alias
-		names.byName[key] = org
-		if alias != "" {
-			if names.byAlias[accountKey(alias)] != "" {
-				return nil, errors.New("MCP aliases must be unique")
-			}
-			names.byAlias[accountKey(alias)] = name
-		}
+func newNameAliases(auto *automaticAliases) *nameAliases {
+	return &nameAliases{byName: make(map[string]configuredName), byAlias: make(map[string]string), auto: auto}
+}
+
+func (names *nameAliases) add(name, alias string) error {
+	name, alias = strings.TrimSpace(name), strings.TrimSpace(alias)
+	key, id := aliasKey(name), aliasKey(alias)
+	if key == "" && id == "" {
+		return nil
 	}
-	for alias := range names.byAlias {
-		if _, exists := names.byName[alias]; exists {
-			return nil, errors.New("MCP aliases must differ from organization names")
+	if _, exists := names.byName[key]; key == "" || exists {
+		return errors.New("MCP aliases require distinct nonempty names")
+	}
+	names.byName[key] = configuredName{name, alias}
+	if _, exists := names.byName[id]; exists || names.byAlias[key] != "" {
+		return errors.New("MCP aliases must differ from configured names")
+	}
+	if alias != "" {
+		if names.byAlias[id] != "" {
+			return errors.New("MCP aliases must be unique")
+		}
+		names.byAlias[id] = name
+	}
+	return nil
+}
+
+func (s organizationSettings) accountNames(auto *automaticAliases) (*nameAliases, error) {
+	names := newNameAliases(auto)
+	for _, org := range s.Organizations {
+		if err := names.add(org.Name, org.MCPAlias); err != nil {
+			return nil, err
 		}
 	}
 	return names, nil
 }
 
-func (f *finnMCP) loadAccountNames(ctx context.Context, db settingsReader) (*accountNames, error) {
+type flowNames struct {
+	accounts, counterparties *nameAliases
+}
+
+func (s mcpSettings) flowNames(aliases *mcpAliases) (flowNames, error) {
+	accounts, err := s.accountNames(aliases.accounts)
+	if err != nil {
+		return flowNames{}, err
+	}
+	counterparties := newNameAliases(aliases.counterparties)
+	for _, source := range s.CashFlow.Sources {
+		source = strings.TrimSpace(source)
+		if err := counterparties.add(source, s.CashFlow.MCPAliases[source]); err != nil {
+			return flowNames{}, err
+		}
+	}
+	for source := range s.CashFlow.MCPAliases {
+		if counterparties.byName[aliasKey(source)].name != source || source == "" {
+			return flowNames{}, errors.New("MCP counterparty aliases require a configured source or recipient")
+		}
+	}
+	return flowNames{accounts, counterparties}, nil
+}
+
+func (f *finnMCP) loadAccountNames(ctx context.Context, db settingsReader) (*nameAliases, error) {
 	if f.aliases == nil {
 		return nil, nil
 	}
@@ -80,36 +134,47 @@ func (f *finnMCP) loadAccountNames(ctx context.Context, db settingsReader) (*acc
 	if err := readMasterData(ctx, db, &settings); err != nil {
 		return nil, err
 	}
-	return settings.accountNames(f.aliases)
+	return settings.accountNames(f.aliases.accounts)
 }
 
-func (names *accountNames) public(name string) string {
+func (f *finnMCP) loadFlowNames(ctx context.Context, db settingsReader) (flowNames, error) {
+	if f.aliases == nil {
+		return flowNames{}, nil
+	}
+	var settings mcpSettings
+	if err := readMasterData(ctx, db, &settings); err != nil {
+		return flowNames{}, err
+	}
+	return settings.flowNames(f.aliases)
+}
+
+func (names *nameAliases) public(name string) string {
 	if names == nil || name == "" {
 		return name
 	}
-	key := accountKey(name)
+	key := aliasKey(name)
 	if key == "" {
 		return ""
 	}
-	if org, ok := names.byName[key]; ok {
-		if org.MCPAlias != "" {
-			return org.MCPAlias
+	if configured, ok := names.byName[key]; ok {
+		if configured.alias != "" {
+			return configured.alias
 		}
-		name = org.Name
+		name = configured.name
 	}
 	auto := names.auto
 	auto.mu.Lock()
 	defer auto.mu.Unlock()
 	if alias := auto.byName[key]; alias != "" {
-		id := accountKey(alias)
+		id := aliasKey(alias)
 		if _, taken := names.byName[id]; !taken && names.byAlias[id] == "" {
 			return alias
 		}
 		delete(auto.byAlias, id)
 	}
 	for {
-		alias := "Account " + rand.Text()[:8]
-		id := accountKey(alias)
+		alias := auto.prefix + " " + rand.Text()[:8]
+		id := aliasKey(alias)
 		if _, taken := names.byName[id]; !taken && names.byAlias[id] == "" && auto.byAlias[id] == "" {
 			auto.byName[key] = alias
 			auto.byAlias[id] = strings.TrimSpace(name)
@@ -118,11 +183,11 @@ func (names *accountNames) public(name string) string {
 	}
 }
 
-func (names *accountNames) resolve(alias string) (string, bool) {
+func (names *nameAliases) resolve(alias string) (string, bool) {
 	if names == nil || strings.TrimSpace(alias) == "" {
 		return alias, true
 	}
-	key := accountKey(alias)
+	key := aliasKey(alias)
 	if name := names.byAlias[key]; name != "" {
 		return name, true
 	}
@@ -133,14 +198,27 @@ func (names *accountNames) resolve(alias string) (string, bool) {
 	if _, taken := names.byName[key]; taken || name == "" {
 		return "", false
 	}
-	if org, exists := names.byName[accountKey(name)]; exists {
-		return org.Name, org.MCPAlias == ""
+	if configured, exists := names.byName[aliasKey(name)]; exists {
+		return configured.name, configured.alias == ""
 	}
 	return name, true
 }
 
-func (names *accountNames) fields(entry FlowEntryRequest) mcpFlowFields {
-	entry.Account = names.public(entry.Account)
-	entry.ToAccount = names.public(entry.ToAccount)
+func (names *nameAliases) matches(bindings map[string]string) bool {
+	for alias, original := range bindings {
+		if name, ok := names.resolve(alias); !ok || name != original {
+			return false
+		}
+	}
+	return true
+}
+
+func (names flowNames) fields(entry FlowEntryRequest) mcpFlowFields {
+	entry.Account = names.accounts.public(entry.Account)
+	entry.ToAccount = names.accounts.public(entry.ToAccount)
+	entry.Counterparty = names.counterparties.public(entry.Counterparty)
+	if names.counterparties != nil {
+		entry.Comment = ""
+	}
 	return mcpFlowFields(entry)
 }

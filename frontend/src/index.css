@@ -3211,6 +3211,7 @@ main > .page-loader { animation: none; }
   max-height: 570px;
   padding: 14px 16px 0;
   overflow: auto;
+  scroll-behavior: smooth;
 }
 
 .cash-flow-period-row {
@@ -3221,6 +3222,7 @@ main > .page-loader { animation: none; }
   gap: 8px;
   align-items: end;
   min-width: 1196px;
+  scroll-margin-block: 6px;
   margin-bottom: 9px;
   padding: 11px;
   border: 1px solid var(--glass-border);
@@ -3252,9 +3254,17 @@ main > .page-loader { animation: none; }
 
 .cash-flow-period-received-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 3px 4px;
+}
+
+.cash-flow-transfer-rate {
+  color: var(--accent-text);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .cash-flow-transfer-warning {
@@ -3289,7 +3299,18 @@ main > .page-loader { animation: none; }
 
 .cash-flow-transfer-copy-values:disabled { cursor: not-allowed; opacity: 0.4; }
 
-.cash-flow-period-row.is-focused { border-color: rgba(var(--accent-rgb), 0.75); box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.14); }
+.cash-flow-period-row:is(.is-new, .is-focused) {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+
+.cash-flow-period-row.is-focused {
+  border-color: rgba(var(--accent-rgb), 0.75);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.14);
+}
+
+.cash-flow-period-row:is(.is-new, .is-focused) .cash-flow-period-row-number { color: var(--accent-text); font-weight: 700; }
+.cash-flow-period-row .app-select-trigger:focus { border-color: var(--accent); }
 
 .cash-flow-period-row-number {
   align-self: center;
@@ -3670,6 +3691,7 @@ main > .page-loader { animation: none; }
 }
 
 .cash-flow-settings-section {
+  container-type: inline-size;
   min-width: 0;
   padding: 12px;
   border: 1px solid rgba(var(--muted-rgb), 0.14);
@@ -3704,7 +3726,7 @@ main > .page-loader { animation: none; }
 }
 
 .cash-flow-source-setting-labels,
-.cash-flow-source-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 36px; gap: 8px; }
+.cash-flow-source-setting-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) 82px 36px; gap: 8px; }
 
 .cash-flow-source-setting-labels,
 .cash-flow-category-setting-labels {
@@ -3717,7 +3739,14 @@ main > .page-loader { animation: none; }
 
 .cash-flow-category-setting-labels { display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 8px; }
 
-.cash-flow-source-setting-labels span:nth-child(2) { text-align: center; }
+.cash-flow-source-setting-labels span:last-child { text-align: center; }
+
+@container (max-width: 400px) {
+  .cash-flow-source-setting-row,
+  .cash-flow-source-setting-labels { grid-template-columns: minmax(0, 1fr) 82px 36px; }
+  .cash-flow-source-setting-labels span:nth-child(2) { display: none; }
+  .cash-flow-source-setting-row .cash-flow-source-alias { grid-row: 2; grid-column: 1 / -1; }
+}
 
 .cash-flow-simple-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 8px; }
 
@@ -4804,9 +4833,6 @@ main > .page-loader { animation: none; }
   .cash-flow-period-row-number { position: absolute; top: 10px; left: 12px; }
 
   .cash-flow-period-row-actions { position: absolute; top: 8px; right: 10px; }
-
-  .cash-flow-source-setting-row,
-  .cash-flow-source-setting-labels { grid-template-columns: minmax(0, 1fr) 82px 36px; }
 
   .currency-framework-flow,
   .cash-flow-settings-grid { grid-template-columns: 1fr; }
@@ -6962,6 +6988,8 @@ main > .page-loader { animation: none; }
 /* === Reduced motion ===
    Every motion opt-out lives here, after the animations it disables. */
 @media (prefers-reduced-motion: reduce) {
+  .cash-flow-period-list { scroll-behavior: auto; }
+
   main > *,
   .app-select-dropdown,
   .app-brand:hover :where(
