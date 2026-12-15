@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { moveActiveOrganization } from '../src/lib/settingsOrganizationOrder.ts';
-import { createOrganizationColorLookup, normalizeOrganizations, organizationAliasErrors } from '../src/lib/organizationSettings.ts';
+import { createOrganizationColorLookup, normalizeOrganizations, mcpAliasErrors } from '../src/lib/organizationSettings.ts';
 
 const organizations = [
   { name: 'Alpha' },
@@ -71,12 +71,12 @@ test('MCP aliases survive reordering, archiving and the settings round trip', ()
 });
 
 test('MCP aliases must be unambiguous across active and archived names', () => {
-  const errors = organizationAliasErrors([
+  const errors = mcpAliasErrors([
     { name: 'First', mcpAlias: ' Savings ' },
     { name: 'Second', archivedAt: '2026-01-01', mcpAlias: 'sAvInGs' },
     { name: 'Third', mcpAlias: '  SECOND' },
     { name: '', mcpAlias: 'No account' },
     { name: 'Last' }
-  ]);
+  ], 'organization');
   assert.deepEqual([...errors.keys()], [0, 1, 2, 3]);
 });

@@ -127,3 +127,34 @@ func TestOrganizationAliasSettings(t *testing.T) {
 		t.Fatalf("lost saved alias: %+v, %v", settings, err)
 	}
 }
+
+func TestCounterpartyAliasSettings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newMigratedTestDB(t, ":memory:")
+	router := gin.New()
+	setupAPI(router, db, nil, nil)
+	save := func(aliases string) int {
+		return toolsRequest(t, router, http.MethodPost, "/api/settings", gin.H{
+			"value": `{"cashFlow":{"sources":["Employer","Shop"],"mcpAliases":` + aliases + `}}`,
+		}).Code
+	}
+	if save(`{"Employer":"Work"}`) != http.StatusOK {
+		t.Fatal("could not save counterparty alias")
+	}
+	for _, aliases := range []string{
+		`{"Employer":"Work","Shop":" work "}`,
+		`{"Employer":" SHOP "}`,
+		`{"Shop":"employer"}`,
+		`{"Shop":"Shop"}`,
+		`{"Unknown":"Other"}`,
+		`{"Shop":true}`,
+	} {
+		if save(aliases) != http.StatusBadRequest {
+			t.Fatalf("accepted invalid counterparty aliases: %s", aliases)
+		}
+	}
+	var settings mcpSettings
+	if err := readMasterData(t.Context(), db, &settings); err != nil || settings.CashFlow.MCPAliases["Employer"] != "Work" {
+		t.Fatalf("lost saved alias: %+v, %v", settings, err)
+	}
+}

@@ -20,16 +20,16 @@ export function normalizeOrganizations(organizations: unknown): ConfiguredOrgani
   });
 }
 
-export function organizationAliasErrors(organizations: readonly ConfiguredOrganization[]) {
-  const names = new Set(organizations.map(org => organizationKey(org.name)));
+export function mcpAliasErrors(rows: readonly Pick<ConfiguredOrganization, 'name' | 'mcpAlias'>[], kind: 'organization' | 'counterparty') {
+  const names = new Set(rows.map(row => organizationKey(row.name)));
   const used = new Map<string, number>();
   const errors = new Map<number, string>();
-  organizations.forEach(({ name, mcpAlias }, index) => {
+  rows.forEach(({ name, mcpAlias }, index) => {
     const alias = organizationKey(mcpAlias || '');
     if (!alias) return;
     const previous = used.get(alias);
-    if (!name.trim()) errors.set(index, 'Enter the organization name first.');
-    else if (names.has(alias)) errors.set(index, 'The anonymized name must differ from all organization names.');
+    if (!name.trim()) errors.set(index, `Enter the ${kind} name first.`);
+    else if (names.has(alias)) errors.set(index, `The anonymized name must differ from all ${kind} names.`);
     else if (previous !== undefined) {
       errors.set(previous, 'This anonymized name is already in use.');
       errors.set(index, 'This anonymized name is already in use.');

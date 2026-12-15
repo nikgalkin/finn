@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCashFlowCharts, cashFlowBetweenSnapshots, copyFlowPeriodEntries, groupFlowsByMonth, filterTransferDetails, flowAccountBalances, flowBalanceChoices, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
+import { buildCashFlowCharts, cashFlowBetweenSnapshots, copyFlowPeriodEntries, groupFlowsByMonth, filterTransferDetails, flowAccountBalances, flowBalanceChoices, formatTransferRate, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 
@@ -104,6 +104,27 @@ test('selects external movements and both transfer legs in the snapshot interval
   assert.equal(cashFlowBetweenSnapshots(byMonth, '2026-09', '2026-11', 'start').entries.length, 4);
   assert.equal(cashFlowBetweenSnapshots(byMonth, '2026-11', '2026-11', 'start').entries.length, 0);
   assert.equal(entries[0].month, '2026-09');
+});
+
+test('shows the same larger exchange rate for either direction in the editor and journal', () => {
+  const transfer = { entryType: 'transfer' as const, currency: 'USD', amount: 100, toCurrency: 'RUB', toAmount: 9120 };
+  assert.equal(formatTransferRate(transfer), '1 USD = 91.2 RUB');
+  assert.equal(formatTransferRate({ ...transfer, currency: 'RUB', amount: '9 120', toCurrency: 'USD', toAmount: '50+50' }), '1 USD = 91.2 RUB');
+  assert.equal(formatTransferRate({ ...transfer, amount: '1k', toCurrency: 'BTC', toAmount: '0,01' }), '1 BTC = 100,000 USD');
+  assert.equal(formatTransferRate({ ...transfer, amount: '0.001', toCurrency: 'BTC', toAmount: '1e-8' }), '1 BTC = 100,000 USD');
+  assert.equal(formatTransferRate({ ...transfer, toCurrency: 'USDT', toAmount: 100 }), '1 USD = 1 USDT');
+});
+
+test('hides transfer rates for external movements, same currencies and unfinished inputs', () => {
+  const transfer = { entryType: 'transfer' as const, currency: 'USD', amount: '10', toCurrency: 'EUR', toAmount: '9' };
+  assert.equal(formatTransferRate({ ...transfer, entryType: 'external' }), '');
+  assert.equal(formatTransferRate({ ...transfer, toCurrency: 'USD' }), '');
+  assert.equal(formatTransferRate({ ...transfer, currency: '' }), '');
+  assert.equal(formatTransferRate({ ...transfer, toCurrency: '' }), '');
+  for (const value of ['', '5+', 0, -1, Infinity, NaN]) {
+    assert.equal(formatTransferRate({ ...transfer, amount: value }), '');
+    assert.equal(formatTransferRate({ ...transfer, toAmount: value }), '');
+  }
 });
 
 test('flags different positive amounts in a same-currency transfer at the displayed precision', () => {

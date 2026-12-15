@@ -29,15 +29,32 @@ type mcpAccountList struct {
 	Accounts []mcpAccountOption `json:"accounts"`
 }
 
+type mcpCounterpartyList struct {
+	Counterparties []string `json:"counterparties"`
+}
+
+func (f *finnMCP) listCounterparties(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpCounterpartyList, error) {
+	names, err := f.loadFlowNames(ctx, f.db)
+	if err != nil {
+		return nil, mcpCounterpartyList{}, err
+	}
+	aliases := make([]string, 0, len(names.counterparties.byName))
+	for _, source := range names.counterparties.byName {
+		aliases = append(aliases, names.counterparties.public(source.name))
+	}
+	slices.Sort(aliases)
+	return nil, mcpCounterpartyList{Counterparties: aliases}, nil
+}
+
 func (f *finnMCP) listAccounts(ctx context.Context, _ *mcp.CallToolRequest, input mcpListAccountsInput) (*mcp.CallToolResult, mcpAccountList, error) {
 	var settings organizationSettings
 	if err := readMasterData(ctx, f.db, &settings); err != nil {
 		return nil, mcpAccountList{}, err
 	}
-	var names *accountNames
+	var names *nameAliases
 	if f.aliases != nil {
 		var err error
-		names, err = settings.accountNames(f.aliases)
+		names, err = settings.accountNames(f.aliases.accounts)
 		if err != nil {
 			return nil, mcpAccountList{}, err
 		}
@@ -45,7 +62,7 @@ func (f *finnMCP) listAccounts(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	byName := make(map[string]mcpAccountOption)
 	for _, org := range settings.Organizations {
 		if name := strings.TrimSpace(org.Name); org.ArchivedAt == "" && name != "" {
-			byName[accountKey(name)] = mcpAccountOption{Name: name}
+			byName[aliasKey(name)] = mcpAccountOption{Name: name}
 		}
 	}
 
