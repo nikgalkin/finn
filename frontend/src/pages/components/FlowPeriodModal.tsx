@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
 import { API_URL, getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
-import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, formatTransferRate, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
+import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, flowPeriodEditorRows, formatTransferRate, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge, type FlowPeriodMergeChoice, type FlowPeriodMergeChoices } from '../../lib/flowPeriodMerge';
 import { fetchFlowEntries, readFlowError } from '../../lib/flowApi';
@@ -25,7 +25,7 @@ type FlowPeriodModalProps = {
   categorySuggestions?: string[];
   balanceOrganizations?: readonly FlowBalanceOrganization[];
   settings: AppSettings;
-  appendBlank?: boolean;
+  addBlank?: boolean;
   focusEntryID?: number;
   copyPreviousEntries?: FlowPeriodSeed[];
   onEntriesChange: (update: FlowJournalUpdate) => void;
@@ -56,23 +56,13 @@ const balanceSelectOptions = (
 
 const draftID = () => globalThis.crypto?.randomUUID?.() || `flow-${Date.now()}-${Math.random()}`;
 
-const emptyDraft = (currency: string): FlowPeriodDraft => ({
-  clientID: draftID(),
-  entryType: 'external',
-  direction: 'in',
-  counterparty: '',
-  account: '',
-  tag: '',
-  currency,
-  amount: '',
-  taxRate: 0,
-  category: '',
-  comment: '',
-  toAccount: '',
-  toTag: '',
-  toCurrency: currency,
-  toAmount: ''
-});
+const blankMovement = (currency: string) => ({
+  entryType: 'external', direction: 'in', counterparty: '', category: '', comment: '', taxRate: 0,
+  account: '', tag: '', currency, amount: '',
+  toAccount: '', toTag: '', toCurrency: currency, toAmount: ''
+} as const);
+
+const emptyDraft = (currency: string): FlowPeriodDraft => ({ ...blankMovement(currency), clientID: draftID() });
 
 const seedToDraft = (entry: FlowPeriodSeed): FlowPeriodDraft => ({
   ...entry,
@@ -82,23 +72,11 @@ const seedToDraft = (entry: FlowPeriodSeed): FlowPeriodDraft => ({
   toAmount: entry.toAmount ? String(entry.toAmount) : ''
 });
 
-const isUntouchedBlankDraft = (draft: FlowPeriodDraft, currency: string) => (
-  !draft.id
-  && draft.entryType === 'external'
-  && draft.direction === 'in'
-  && !draft.counterparty
-  && !draft.account
-  && !draft.tag
-  && draft.currency === currency
-  && draft.amount === ''
-  && Number(draft.taxRate) === 0
-  && !draft.category
-  && !draft.comment
-  && !draft.toAccount
-  && !draft.toTag
-  && draft.toCurrency === currency
-  && draft.toAmount === ''
-);
+const isUntouchedBlankDraft = (draft: FlowPeriodDraft, currency: string) => {
+  const blank = blankMovement(currency);
+  const fields = Object.keys(blank) as (keyof typeof blank)[];
+  return !draft.id && fields.every(key => (key === 'taxRate' ? Number(draft[key]) : draft[key]) === blank[key]);
+};
 
 type PeriodRecovery = {
   latest: FlowEntry[];
@@ -135,39 +113,37 @@ export function FlowPeriodModal({
   categorySuggestions = [],
   balanceOrganizations = NO_BALANCE_ORGANIZATIONS,
   settings,
-  appendBlank = false,
+  addBlank = false,
   focusEntryID,
   copyPreviousEntries,
   onEntriesChange,
   onMonthChange,
   onClose
 }: FlowPeriodModalProps) {
-  const entries = journal.filter(entry => entry.month === month);
+  const entries = useMemo(() => journal.filter(entry => entry.month === month), [journal, month]);
   const defaultCurrency = settings.baseCurrency || settings.currencies[0] || 'RUB';
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<{ message: string; conflict?: boolean }>();
   const conflict = saveError?.conflict;
   const [drafts, setDrafts] = useState<FlowPeriodDraft[]>(() => {
-    const initial = [
-      ...entries.map(flowEntryToPeriodDraft),
-      ...seedEntries.map(seedToDraft)
-    ];
-    if (appendBlank || initial.length === 0) initial.push(emptyDraft(defaultCurrency));
+    const initial = [...entries.map(flowEntryToPeriodDraft), ...seedEntries.map(seedToDraft)];
+    if (addBlank || initial.length === 0) initial.push(emptyDraft(defaultCurrency));
     return initial;
   });
-  const initialDrafts = useRef(JSON.stringify(drafts));
+  const editorDrafts = useMemo(() => flowPeriodEditorRows(drafts), [drafts]);
+  const initialDrafts = useRef(drafts);
   const expectedEntries = useRef(entries);
   const unconfirmedDrafts = useRef<readonly FlowPeriodDraft[]>([]);
   const knownBeforeUnconfirmed = useRef(new Set<number>());
   const focusedRow = useRef<HTMLDivElement>(null);
-  const [addedDraftID, setAddedDraftID] = useState(() => drafts.find(draft => draft.id === undefined)?.clientID);
+  const [addedDraftID, setAddedDraftID] = useState(() => editorDrafts.find(draft => draft.id === undefined)?.clientID);
   const [validationError, setValidationError] = useState('');
   const [commentEditor, setCommentEditor] = useState<{ clientID: string; text: string } | null>(null);
   const [copiedPrevious, setCopiedPrevious] = useState(false);
   const [recovery, setRecovery] = useState<PeriodRecovery | null>(null);
   const [loadingLatest, setLoadingLatest] = useState(false);
   const [rebaseNotice, setRebaseNotice] = useState('');
-  const dirty = JSON.stringify(drafts) !== initialDrafts.current;
+  const isDirty = () => drafts !== initialDrafts.current && JSON.stringify(drafts) !== JSON.stringify(initialDrafts.current);
 
   const counterpartyOptions = useMemo(() => Array.from(new Set([
     ...(settings.cashFlow?.sources || []),
@@ -217,7 +193,7 @@ export function FlowPeriodModal({
       setRecovery(null);
       return;
     }
-    if (dirty && !window.confirm('Discard unsaved Cash Flow changes?')) return;
+    if (isDirty() && !window.confirm('Discard unsaved Cash Flow changes?')) return;
     onClose();
   };
 
@@ -225,7 +201,7 @@ export function FlowPeriodModal({
     expectedEntries.current = latest;
     const unsavedIDs = new Set(merged.filter(draft => draft.id === undefined).map(draft => draft.clientID));
     unconfirmedDrafts.current = unconfirmedDrafts.current.filter(draft => unsavedIDs.has(draft.clientID));
-    initialDrafts.current = JSON.stringify(latest.map(flowEntryToPeriodDraft));
+    initialDrafts.current = latest.map(flowEntryToPeriodDraft);
     setDrafts(merged);
     setRecovery(null);
     setValidationError('');
@@ -274,19 +250,17 @@ export function FlowPeriodModal({
     stopImmediatePropagation: false
   });
 
-  const addDraft = () => {
-    const draft = emptyDraft(defaultCurrency);
+  const addDraft = (source?: FlowPeriodDraft) => {
+    const draft = source
+      ? { ...source, id: undefined, clientID: draftID(), copiedFrom: source.clientID }
+      : emptyDraft(defaultCurrency);
     setDrafts(current => [...current, draft]);
     setAddedDraftID(draft.clientID);
     setValidationError('');
   };
 
-  const copyDraft = (draft: FlowPeriodDraft) => {
-    if (saving) return;
-    const { id: _id, ...values } = draft;
-    const copy = { ...values, clientID: draftID() };
-    setDrafts(current => current.flatMap(item => item.clientID === draft.clientID ? [item, copy] : [item]));
-    setAddedDraftID(copy.clientID);
+  const removeDraft = (clientID: string) => {
+    setDrafts(current => current.filter(draft => draft.clientID !== clientID));
     setValidationError('');
   };
 
@@ -313,7 +287,7 @@ export function FlowPeriodModal({
       ...(current.length === 1 && isUntouchedBlankDraft(current[0], defaultCurrency) ? [] : current),
       ...copies
     ]);
-    setAddedDraftID(copies[0].clientID);
+    setAddedDraftID(copies.at(-1)?.clientID);
     setCopiedPrevious(true);
     setValidationError('');
   };
@@ -321,9 +295,7 @@ export function FlowPeriodModal({
   const changeMonth = (nextMonth: string) => {
     if (!onMonthChange || saving || !/^\d{4}-(0[1-9]|1[0-2])$/.test(nextMonth)) return false;
     if (nextMonth === month) return true;
-    if (dirty && !window.confirm('Switch month and discard unsaved changes?')) {
-      return false;
-    }
+    if (isDirty() && !window.confirm('Switch month and discard unsaved changes?')) return false;
     onMonthChange(nextMonth, seedEntries);
     return true;
   };
@@ -335,7 +307,7 @@ export function FlowPeriodModal({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving || conflict || loadingLatest || recovery) return;
-    const invalidIndex = drafts.findIndex(draft => {
+    const invalidIndex = editorDrafts.findIndex(draft => {
       const amount = Number(draft.amount);
       const taxRate = Number(draft.taxRate);
       if (draft.entryType === 'transfer') {
@@ -381,7 +353,7 @@ export function FlowPeriodModal({
   };
 
   const renderEditor = () => {
-    const rows = drafts.map(draft => ({
+    const rows = editorDrafts.map(draft => ({
       draft,
       focused: addedDraftID ? draft.clientID === addedDraftID : focusEntryID !== undefined && draft.id === focusEntryID,
       transferRate: formatTransferRate(draft),
@@ -438,7 +410,7 @@ export function FlowPeriodModal({
                 <Copy size={15} /> {copiedPrevious ? 'Previous copied' : 'Copy previous'}
               </button>
             )}
-            <button type="button" className="btn cash-flow-add-movement" onClick={addDraft} disabled={saving}><Plus size={15} /> Add movement</button>
+            <button type="button" className="btn cash-flow-add-movement" onClick={() => addDraft()} disabled={saving}><Plus size={15} /> Add movement</button>
           </div>
         </div>
 
@@ -561,8 +533,8 @@ export function FlowPeriodModal({
                 </QuickHoverTooltip>
               </div>
               <div className="cash-flow-period-row-actions">
-                <button type="button" className="btn" onClick={() => copyDraft(draft)} disabled={saving} title="Copy movement" aria-label={`Copy movement ${index + 1}`}><Copy size={16} /></button>
-                <button type="button" className="btn btn-danger" onClick={() => setDrafts(current => current.filter(item => item.clientID !== draft.clientID))} disabled={saving} title="Remove movement" aria-label={`Remove movement ${index + 1}`}><Trash2 size={16} /></button>
+                <button type="button" className="btn" onClick={() => addDraft(draft)} disabled={saving} title="Copy movement" aria-label={`Copy movement ${index + 1}`}><Copy size={16} /></button>
+                <button type="button" className="btn btn-danger" onClick={() => removeDraft(draft.clientID)} disabled={saving} title="Remove movement" aria-label={`Remove movement ${index + 1}`}><Trash2 size={16} /></button>
               </div>
             </div>
           ))}

@@ -89,11 +89,23 @@ export const updateFlowJournal = (previous: FlowEntry[], { entries, month }: Flo
 
 export type FlowPeriodDraft = Omit<FlowPeriodSeed, 'amount' | 'taxRate' | 'toAmount'> & {
   clientID: string;
+  copiedFrom?: string;
   id?: number;
   amount: number | string;
   taxRate: number | string;
   toAmount: number | string;
 };
+
+export function flowPeriodEditorRows(drafts: readonly FlowPeriodDraft[]) {
+  // Replay additions in creation order without changing the order sent to the server.
+  const rows = drafts.filter(draft => draft.id !== undefined);
+  for (const draft of drafts) {
+    if (draft.id !== undefined) continue;
+    const source = draft.copiedFrom ? rows.findIndex(row => row.clientID === draft.copiedFrom) : -1;
+    rows.splice(source + 1, 0, draft);
+  }
+  return rows;
+}
 
 type TransferAmounts = Pick<FlowPeriodDraft, 'entryType' | 'currency' | 'toCurrency' | 'amount' | 'toAmount'>;
 
@@ -150,7 +162,7 @@ export function normalizeFlowMovement(entry: FlowPeriodSeed): FlowPeriodSeed {
   };
 }
 
-export const serializeFlowPeriodEntry = ({ clientID: _clientID, ...draft }: FlowPeriodDraft) => ({
+export const serializeFlowPeriodEntry = ({ clientID: _clientID, copiedFrom: _copiedFrom, ...draft }: FlowPeriodDraft) => ({
   ...draft,
   amount: Number(draft.amount),
   taxRate: draft.entryType === 'external' && draft.direction === 'in' ? Number(draft.taxRate) : 0,
@@ -329,6 +341,7 @@ export const calculateFlowTax = (
 
 export const copyFlowPeriodEntries = (entries: FlowEntry[], month: string): FlowPeriodSeed[] => entries
   .filter(entry => entry.month === month && entry.entryType !== 'transfer')
+  .sort((left, right) => left.id - right.id)
   .map(({ id: _id, month: _month, ...entry }) => ({ ...entry, taxRate: entry.taxRate || 0, comment: '' }));
 
 export const summarizeFlowEntries = (entries: FlowEntry[]): FlowSummary => {
