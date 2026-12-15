@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCashFlowCharts, cashFlowBetweenSnapshots, copyFlowPeriodEntries, groupFlowsByMonth, filterTransferDetails, flowAccountBalances, flowBalanceChoices, formatTransferRate, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
+import { buildCashFlowCharts, cashFlowBetweenSnapshots, copyFlowPeriodEntries, groupFlowsByMonth, filterTransferDetails, flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, flowPeriodEditorRows, formatTransferRate, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
 import type { FlowEntry } from '../src/types.ts';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 
@@ -280,13 +280,13 @@ test('saving an edited period preserves income and both transfer tags in the req
   assert.equal(drafts[0].amount, '1300.75');
 });
 
-test('copying a period and saving it retains tags without reusing IDs or notes', () => {
+test('copying a period and saving it retains creation order and tags without reusing IDs or notes', () => {
   const outgoing = { ...income, id: 2, direction: 'out' as const, tag: 'living', taxRate: 0 };
   const copies = copyFlowPeriodEntries([
-    income,
+    { ...income, id: 4, entryType: 'transfer', tag: 'cash', toTag: 'stocks' },
     outgoing,
-    { ...income, id: 3, month: '2026-07', tag: 'older' },
-    { ...income, id: 4, entryType: 'transfer', tag: 'cash', toTag: 'stocks' }
+    income,
+    { ...income, id: 3, month: '2026-07', tag: 'older' }
   ], '2026-08');
   const saved = serializeFlowPeriodEntries(copies.map((entry, index) => ({
     ...entry,
@@ -315,6 +315,36 @@ test('saving Auto tags sends empty values so explicit tags can be cleared', () =
 
   assert.equal(saved.tag, '');
   assert.equal(saved.toTag, '');
+});
+
+test('period editor keeps new and saved movements newest first across a save', () => {
+  const journal = [{ ...income, id: 2, amount: 200 }, { ...income, amount: 100 }];
+  const saved = journal.map(flowEntryToPeriodDraft);
+  const first = { ...saved[0], id: undefined, clientID: 'first', amount: '300' };
+  const second = { ...first, clientID: 'second', amount: '400' };
+  const drafts = [...saved, first, second];
+  assert.deepEqual(flowPeriodEditorRows(drafts), [second, first, ...saved]);
+
+  const entries = serializeFlowPeriodEntries(drafts).map((row, i) => ({ ...row, month: income.month, id: row.id ?? i + 1 }));
+  const refreshed = updateFlowJournal(journal, { month: income.month, entries });
+  assert.deepEqual(refreshed.map(row => row.amount), [400, 300, 200, 100]);
+  const reopened = refreshed.map(flowEntryToPeriodDraft);
+  assert.deepEqual(flowPeriodEditorRows(reopened), reopened);
+});
+
+test('copies appear immediately after their source without changing submission order', () => {
+  const saved = flowEntryToPeriodDraft(income);
+  const next = flowEntryToPeriodDraft({ ...income, id: 2 });
+  const first = { ...saved, id: undefined, clientID: 'first', copiedFrom: saved.clientID };
+  const nested = { ...first, clientID: 'nested', copiedFrom: first.clientID };
+  const second = { ...first, clientID: 'second' };
+  const added = { ...saved, id: undefined, clientID: 'added' };
+  const drafts = [next, saved, first, nested, second, added];
+
+  assert.deepEqual(flowPeriodEditorRows(drafts), [added, next, saved, second, first, nested]);
+  assert.deepEqual(drafts, [next, saved, first, nested, second, added]);
+  assert.ok(serializeFlowPeriodEntries(drafts).every(row => !('copiedFrom' in row) && !('clientID' in row)));
+  assert.deepEqual(flowPeriodEditorRows(drafts.filter(row => row !== saved)), [added, second, first, nested, next]);
 });
 
 test('indexes rows in journal order across a year boundary and keeps edits sorted', () => {

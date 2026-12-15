@@ -79,7 +79,7 @@ export default function CashFlow() {
   const [periodEditor, setPeriodEditor] = useState<{
     month: string;
     focusEntryID?: number;
-    appendBlank?: boolean;
+    addBlank?: boolean;
     seedEntries?: FlowPeriodSeed[];
   } | null>(null);
   const [startMonth, setStartMonth] = useState('');
@@ -269,7 +269,7 @@ export default function CashFlow() {
 
   const openNewEntry = () => {
     setError('');
-    setPeriodEditor({ month: currentMonth(), appendBlank: true });
+    setPeriodEditor({ month: currentMonth(), addBlank: true });
   };
 
   const openEditPeriod = (month: string) => {
@@ -404,10 +404,10 @@ export default function CashFlow() {
           categorySuggestions={allCategorySuggestions}
           balanceOrganizations={editorSnapshot?.data.organizations}
           settings={settings}
-          appendBlank={periodEditor.appendBlank}
+          addBlank={periodEditor.addBlank}
           focusEntryID={periodEditor.focusEntryID}
           onEntriesChange={update => setEntries(previous => updateFlowJournal(previous, update))}
-          onMonthChange={(month, seedEntries) => setPeriodEditor({ month, seedEntries, appendBlank: !seedEntries?.length })}
+          onMonthChange={(month, seedEntries) => setPeriodEditor({ month, seedEntries, addBlank: !seedEntries?.length })}
           onClose={() => setPeriodEditor(null)}
         />
       )}

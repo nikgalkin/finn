@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { flowEntryToPeriodDraft, serializeFlowPeriodEntries } from '../src/lib/cashFlow.ts';
+import { flowEntryToPeriodDraft, flowPeriodEditorRows, serializeFlowPeriodEntries } from '../src/lib/cashFlow.ts';
 import { mergeFlowPeriodDrafts, resolveFlowPeriodMerge } from '../src/lib/flowPeriodMerge.ts';
 import type { FlowEntry } from '../src/types.ts';
 
@@ -114,6 +114,22 @@ test('resolves an identical saved movement and keeps later edits through another
   const rebased = resolveFlowPeriodMerge(mergeFlowPeriodDrafts([recorded], recovered, [latest]), {});
   assert.ok(rebased);
   assert.deepEqual(serializeFlowPeriodEntries(rebased), serializeFlowPeriodEntries([flowEntryToPeriodDraft(latest)]));
+});
+
+test('keeping a matching nested copy preserves creation order and its position under the parent', () => {
+  const original = movement(1);
+  const source = flowEntryToPeriodDraft(original);
+  const first = { ...source, id: undefined, clientID: 'copy', copiedFrom: source.clientID, amount: '110' };
+  const nested = { ...first, clientID: 'nested', copiedFrom: first.clientID, amount: '120' };
+  const latest = [movement(2, { amount: 120 }), original];
+  const items = mergeFlowPeriodDrafts([original], [source, first, nested], latest);
+  assert.equal(resolveFlowPeriodMerge(items, {}), null);
+
+  const both = resolveFlowPeriodMerge(items, { 2: 'mine' });
+  assert.ok(both);
+  assert.deepEqual(both.filter(row => row.id === undefined), [first, nested]);
+  assert.deepEqual(flowPeriodEditorRows(both), [...latest.map(flowEntryToPeriodDraft), first, nested]);
+  assert.deepEqual(resolveFlowPeriodMerge(items, { 2: 'saved' }), [...latest.map(flowEntryToPeriodDraft), first]);
 });
 
 test('recovers the submitted movement after a lost response even if the draft amount changed', () => {

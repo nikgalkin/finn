@@ -87,6 +87,7 @@ export function mergeFlowPeriodDrafts(
   }
   const items: MergeItem[] = [];
   const candidates: SavedMovement[] = [];
+  const duplicateChoices = new Map<string, FlowPeriodMergeConflict>();
 
   for (const id of ids) {
     const before = originalByID.get(id);
@@ -113,10 +114,9 @@ export function mergeFlowPeriodDrafts(
             mine: match && { ...match, id },
             saved
           } });
-        } else if (match) {
-          items.push({ conflict: { id, saved, matchingNew: match } });
         } else {
           items.push({ draft: saved });
+          if (match) duplicateChoices.set(match.clientID, { id, saved, matchingNew: match });
         }
       }
       continue;
@@ -138,7 +138,11 @@ export function mergeFlowPeriodDrafts(
     items.push(conflict ? { conflict: { id, mine: localChoice, saved: savedChoice } } : { draft: localChoice });
   }
 
-  for (const draft of newDrafts.values()) {
+  // Resolve "Keep both" in creation order so each source precedes its copies.
+  for (const draft of drafts) {
+    const duplicate = duplicateChoices.get(draft.clientID);
+    if (duplicate) items.push({ conflict: duplicate });
+    if (!newDrafts.has(draft.clientID)) continue;
     const first = submittedVersions.find(version => version.draft.clientID === draft.clientID);
     if (first && (candidates.length || newInOtherMonths.length)) {
       items.push({ conflict: {
@@ -170,7 +174,6 @@ export function resolveFlowPeriodMerge(items: readonly MergeItem[], choices: Flo
       const { localChoice } = mergeMovement(unconfirmed.submitted, mine, target);
       linked.set(choice, localChoice);
     } else if (matchingNew && saved) {
-      drafts.push(saved);
       if (choice === 'mine') drafts.push(matchingNew);
     } else {
       const selected = item.conflict[choice];
