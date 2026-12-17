@@ -54,6 +54,9 @@ func (f *finnMCP) netWorthHistory(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, mcpNetWorthHistory{}, err
 	}
+	if f.anonymize && (!mcpCurrencyCode.MatchString(currencies.Base) || currencies.Secondary != "" && !mcpCurrencyCode.MatchString(currencies.Secondary)) {
+		return nil, mcpNetWorthHistory{}, invalidMCPCurrency
+	}
 
 	const latestCount = 6
 	query := "SELECT month, data FROM snapshots ORDER BY month DESC LIMIT ?"
@@ -62,7 +65,7 @@ func (f *finnMCP) netWorthHistory(ctx context.Context, _ *mcp.CallToolRequest, i
 		start, startErr := time.Parse("2006-01", input.FromMonth)
 		end, endErr := time.Parse("2006-01", input.ToMonth)
 		if startErr != nil || endErr != nil || end.Before(start) || end.After(start.AddDate(0, 59, 0)) {
-			return nil, mcpNetWorthHistory{}, errors.New("supply a valid fromMonth and toMonth range of at most 60 calendar months")
+			return nil, mcpNetWorthHistory{}, mcpPublicError("supply a valid fromMonth and toMonth range of at most 60 calendar months")
 		}
 		query = `SELECT month, data FROM snapshots
 			WHERE month >= coalesce((SELECT max(month) FROM snapshots WHERE month < ?), ?)
@@ -100,6 +103,16 @@ func (f *finnMCP) netWorthHistory(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		data.Rates = normalizeSnapshotRates(data.Rates, currencies.Base)
 		metrics := deriveSnapshotMetrics(data, currencies.Base, currencies.Secondary)
+		if f.anonymize {
+			if !flowMonthPattern.MatchString(row.month) {
+				return nil, mcpNetWorthHistory{}, invalidMCPMonth
+			}
+			for currency := range metrics.CurrencyAmounts {
+				if !mcpCurrencyCode.MatchString(currency) {
+					return nil, mcpNetWorthHistory{}, invalidMCPCurrency
+				}
+			}
+		}
 		// A preceding snapshot outside the requested range contributes only
 		// its currency amounts and rates to the first change calculation.
 		if row.month < input.FromMonth || (input.FromMonth == "" && i == 0 && len(saved) > latestCount) {
@@ -107,7 +120,7 @@ func (f *finnMCP) netWorthHistory(ctx context.Context, _ *mcp.CallToolRequest, i
 			continue
 		}
 		if err := validateSnapshotRates(data, currencies.Base, ""); err != nil {
-			return nil, mcpNetWorthHistory{}, fmt.Errorf("snapshot %s: %w", row.month, err)
+			return nil, mcpNetWorthHistory{}, mcpPublicError(fmt.Sprintf("snapshot %s: %v", row.month, err))
 		}
 		point := mcpNetWorthPoint{Month: row.month, Total: metrics.TotalBase, Secondary: metrics.TotalSecondary, PreviousMonth: previousMonth}
 		if currencies.Secondary != "" {
@@ -149,13 +162,16 @@ type mcpSnapshot struct {
 	Balances            []mcpBalanceRow `json:"balances"`
 }
 
-func (f *finnMCP) getSnapshot(ctx context.Context, _ *mcp.CallToolRequest, input mcpSnapshotInput) (*mcp.CallToolResult, mcpSnapshot, error) {
+func (f *finnMCP) getSnapshot(ctx context.Context, req *mcp.CallToolRequest, input mcpSnapshotInput) (*mcp.CallToolResult, mcpSnapshot, error) {
 	if input.Month != "" && !flowMonthPattern.MatchString(input.Month) {
-		return nil, mcpSnapshot{}, errors.New("month must use YYYY-MM format")
+		return nil, mcpSnapshot{}, mcpPublicError("month must use YYYY-MM format")
 	}
 	output := mcpSnapshot{Month: input.Month, Balances: []mcpBalanceRow{}}
 	if err := f.db.QueryRowContext(ctx, "SELECT coalesce(max(month), '') FROM snapshots").Scan(&output.LatestSnapshotMonth); err != nil {
 		return nil, output, err
+	}
+	if f.anonymize && output.LatestSnapshotMonth != "" && !flowMonthPattern.MatchString(output.LatestSnapshotMonth) {
+		return nil, mcpSnapshot{}, invalidMCPMonth
 	}
 	if output.Month == "" {
 		output.Month = output.LatestSnapshotMonth
@@ -178,13 +194,22 @@ func (f *finnMCP) getSnapshot(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
 		return nil, output, fmt.Errorf("decode snapshot %s: %w", output.Month, err)
 	}
-	names, err := f.loadAccountNames(ctx, f.db)
+	var settings organizationSettings
+	if f.anonymize {
+		if err := readMasterData(ctx, f.db, &settings); err != nil {
+			return nil, mcpSnapshot{}, err
+		}
+	}
+	names, err := settings.accountNames(f.session(req.Session).aliases)
 	if err != nil {
 		return nil, mcpSnapshot{}, err
 	}
 	for _, organization := range snapshot.Organizations {
 		name := names.public(organization.Name)
 		for _, balance := range organization.Balances {
+			if f.anonymize && !mcpCurrencyCode.MatchString(balance.Currency) {
+				return nil, mcpSnapshot{}, invalidMCPCurrency
+			}
 			output.Balances = append(output.Balances, mcpBalanceRow{name, balance.Currency, numberValue(balance.Amount), balance.Tags})
 		}
 	}

@@ -1,27 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { MemoryStorage } from './storage.mts';
 import {
   listSnapshotDrafts,
   readSnapshotDraft,
   removeSnapshotDraft,
-  SNAPSHOT_DRAFT_TTL_DAYS,
-  writeSnapshotDraft,
-  type DraftStorage
+  writeSnapshotDraft
 } from '../src/lib/snapshotDraftStorage.ts';
-
-class MemoryStorage implements DraftStorage {
-  private values = new Map<string, string>();
-
-  get length() { return this.values.size; }
-
-  key(index: number) { return [...this.values.keys()][index] ?? null; }
-
-  getItem(key: string) { return this.values.get(key) ?? null; }
-
-  setItem(key: string, value: string) { this.values.set(key, value); }
-
-  removeItem(key: string) { this.values.delete(key); }
-}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-07-22T10:00:00Z').getTime();
@@ -32,8 +17,8 @@ test('keeps snapshot drafts for 90 days and removes older drafts', () => {
   const activeKey = 'finn_draft_2026-07';
   const expiredKey = 'finn_draft_2026-06';
 
-  writeSnapshotDraft(activeKey, { data, currentMonth: '2026-07', durationSeconds: 10, timestamp: NOW - SNAPSHOT_DRAFT_TTL_DAYS * DAY_MS }, storage);
-  writeSnapshotDraft(expiredKey, { data, currentMonth: '2026-06', durationSeconds: 20, timestamp: NOW - (SNAPSHOT_DRAFT_TTL_DAYS * DAY_MS + 1) }, storage);
+  writeSnapshotDraft(activeKey, { data, currentMonth: '2026-07', durationSeconds: 10, timestamp: NOW - 90 * DAY_MS }, storage);
+  writeSnapshotDraft(expiredKey, { data, currentMonth: '2026-06', durationSeconds: 20, timestamp: NOW - (90 * DAY_MS + 1) }, storage);
 
   assert.ok(readSnapshotDraft(activeKey, storage, NOW));
   assert.equal(readSnapshotDraft(expiredKey, storage, NOW), null);

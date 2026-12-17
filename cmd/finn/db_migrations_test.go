@@ -12,41 +12,14 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var snapshotCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&snapshotCount); err != nil {
-		t.Fatal(err)
-	}
-	if snapshotCount != 14 {
-		t.Fatalf("snapshot count = %d, want 14", snapshotCount)
-	}
-
-	var flowCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries").Scan(&flowCount); err != nil {
-		t.Fatal(err)
-	}
-	if flowCount != 71 {
-		t.Fatalf("flow entry count = %d, want 71", flowCount)
-	}
-
-	var salaryCount, rentCount, transferCount, carCount, bonusCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'external' AND direction = 'in' AND currency = 'USD' AND amount = 3000 AND category = 'salary'").Scan(&salaryCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'external' AND direction = 'out' AND currency = 'RUB' AND amount = 90000 AND category = 'rent'").Scan(&rentCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'transfer' AND currency = 'USD' AND to_currency = 'RUB'").Scan(&transferCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE month = '2026-03' AND direction = 'out' AND currency = 'RUB' AND amount = 600000 AND category = 'car'").Scan(&carCount); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE month = '2026-05' AND direction = 'in' AND currency = 'USD' AND amount = 5000 AND category = 'bonus'").Scan(&bonusCount); err != nil {
-		t.Fatal(err)
-	}
-	if salaryCount != 13 || rentCount != 13 || transferCount != 13 {
-		t.Fatalf("recurring demo rows = salary:%d rent:%d transfers:%d, want 13 each", salaryCount, rentCount, transferCount)
-	}
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM snapshots", 14)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries", 71)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'external' AND direction = 'in' AND currency = 'USD' AND amount = 3000 AND category = 'salary'", 13)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'external' AND direction = 'out' AND currency = 'RUB' AND amount = 90000 AND category = 'rent'", 13)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE entry_type = 'transfer' AND currency = 'USD' AND to_currency = 'RUB'", 13)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE month = '2026-03' AND direction = 'out' AND currency = 'RUB' AND amount = 600000 AND category = 'car'", 1)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE month = '2026-05' AND direction = 'in' AND currency = 'USD' AND amount = 5000 AND category = 'bonus'", 1)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM flow_entries WHERE tag = '' OR (entry_type = 'transfer' AND to_tag = '')", 0)
 
 	var balanceTags, nonYieldingTags string
 	if err := db.QueryRow("SELECT json_extract(value, '$.tags'), json_extract(value, '$.nonYieldingTags') FROM settings WHERE key = 'master_data'").Scan(&balanceTags, &nonYieldingTags); err != nil {
@@ -57,17 +30,6 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 	}
 	if nonYieldingTags != `["checking","cash"]` {
 		t.Fatalf("demo non-yielding tags = %s, want checking and cash", nonYieldingTags)
-	}
-
-	var untaggedFlowCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries WHERE tag = '' OR (entry_type = 'transfer' AND to_tag = '')").Scan(&untaggedFlowCount); err != nil {
-		t.Fatal(err)
-	}
-	if untaggedFlowCount != 0 {
-		t.Fatalf("demo movements without a tag = %d, want every movement tagged", untaggedFlowCount)
-	}
-	if carCount != 1 || bonusCount != 1 {
-		t.Fatalf("demo events = car:%d bonus:%d, want 1 each", carCount, bonusCount)
 	}
 
 	rows, err := db.Query("SELECT data FROM snapshots ORDER BY month")
@@ -154,27 +116,8 @@ func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
 		t.Fatalf("unknown country = %q, want empty", got)
 	}
 
-	var flowTableCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'flow_entries'").Scan(&flowTableCount); err != nil {
-		t.Fatal(err)
-	}
-	if flowTableCount != 1 {
-		t.Fatalf("flow_entries table count = %d, want 1", flowTableCount)
-	}
-	var taxColumnCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('flow_entries') WHERE name = 'tax_rate'").Scan(&taxColumnCount); err != nil {
-		t.Fatal(err)
-	}
-	if taxColumnCount != 1 {
-		t.Fatalf("tax_rate column count = %d, want 1", taxColumnCount)
-	}
-	var entryTypeColumnCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('flow_entries') WHERE name = 'entry_type'").Scan(&entryTypeColumnCount); err != nil {
-		t.Fatal(err)
-	}
-	if entryTypeColumnCount != 1 {
-		t.Fatalf("entry_type column count = %d, want 1", entryTypeColumnCount)
-	}
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'flow_entries'", 1)
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM pragma_table_info('flow_entries') WHERE name IN ('tax_rate', 'entry_type')", 2)
 
 	applied, err := runMigrations(db)
 	if err != nil {
@@ -184,11 +127,5 @@ func TestSQLMigrationsBackfillCountriesAndAddDebtTagOnce(t *testing.T) {
 		t.Fatalf("second pass applied migrations = %+v, want none", applied)
 	}
 
-	var recorded int
-	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = 1").Scan(&recorded); err != nil {
-		t.Fatal(err)
-	}
-	if recorded != 1 {
-		t.Fatalf("recorded migrations = %d, want 1", recorded)
-	}
+	assertQueryCount(t, db, "SELECT COUNT(*) FROM schema_migrations WHERE version = 1", 1)
 }

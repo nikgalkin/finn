@@ -67,6 +67,7 @@ export type CashFlowSettings = {
   taxRates: Record<string, number>;
   mcpAliases?: Record<string, string>;
   categories: string[];
+  mcpCategoryAliases?: Record<string, string>;
 };
 
 export type FlowDirection = 'in' | 'out';

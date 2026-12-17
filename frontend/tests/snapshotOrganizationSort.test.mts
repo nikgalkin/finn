@@ -1,34 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BlockedStorage, MemoryStorage } from './storage.mts';
 import {
   readSnapshotOrganizationSort,
   reconcileSnapshotOrganizationOrder,
   saveSnapshotOrganizationSort,
   snapshotOrganizationOrderNeedsApply,
   sortSnapshotOrganizations,
-  type SnapshotOrganizationSortStorage,
 } from '../src/lib/snapshotOrganizationSort.ts';
 
+const balances = (count: number) => Array.from({ length: count }, () => ({ currency: 'USD', amount: 1 }));
 const organizations = [
-  { id: 'gamma', name: 'Gamma', balances: [{}, {}] },
-  { id: 'alpha', name: 'alpha', balances: [{}] },
-  { id: 'beta', name: 'Beta', balances: [{}, {}] },
+  { id: 'gamma', name: 'Gamma', balances: balances(2) },
+  { id: 'alpha', name: 'alpha', balances: balances(1) },
+  { id: 'beta', name: 'Beta', balances: balances(2) },
   { id: 'delta', name: 'Delta', balances: [] },
 ];
-
-class MemoryStorage implements SnapshotOrganizationSortStorage {
-  private values = new Map<string, string>();
-
-  getItem(key: string) { return this.values.get(key) ?? null; }
-
-  setItem(key: string, value: string) { this.values.set(key, value); }
-}
-
-class BlockedStorage implements SnapshotOrganizationSortStorage {
-  getItem(): string | null { throw new Error('storage is blocked'); }
-
-  setItem(): void { throw new Error('storage is blocked'); }
-}
 
 test('groups organizations with the same balance count while preserving ties', () => {
   assert.deepEqual(
@@ -79,7 +66,7 @@ test('keeps existing cards fixed when balances change and only places new organi
 
   assert.deepEqual(
     reconcileSnapshotOrganizationOrder(
-      [...editedOrganizations, { id: 'epsilon', name: 'Epsilon', balances: [{}, {}, {}] }],
+      [...editedOrganizations, { id: 'epsilon', name: 'Epsilon', balances: balances(3) }],
       currentOrder,
       'balance-count-desc',
     ),

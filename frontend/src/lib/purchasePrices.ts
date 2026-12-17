@@ -242,11 +242,6 @@ export function calculatePurchasePriceGroups(
   return purchaseLedger(snapshots, entries, quoteCurrency, groupBy);
 }
 
-export function calculatePurchasePrices(snapshots: readonly ParsedSnapshot[], entries: FlowEntry[], quoteCurrency = 'USD') {
-  const { month, groups: organizations, movements } = calculatePurchasePriceGroups(snapshots, entries, quoteCurrency, 'organization');
-  return { month, organizations, movements };
-}
-
 export function buildPurchasePriceBreakdown(group: string, asset: AssetPurchasePrice, movements: readonly PurchasePriceMovement[]) {
   const purchases: PurchasePriceSource[] = [];
   const transfers: PurchasePriceSource[] = [];

@@ -33,31 +33,34 @@ type mcpCounterpartyList struct {
 	Counterparties []string `json:"counterparties"`
 }
 
-func (f *finnMCP) listCounterparties(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpCounterpartyList, error) {
-	names, err := f.loadFlowNames(ctx, f.db)
+type mcpCategoryList struct {
+	Categories []string `json:"categories"`
+}
+
+func (f *finnMCP) listCounterparties(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpCounterpartyList, error) {
+	names, err := f.session(req.Session).aliases.loadFlowNames(ctx, f.db)
 	if err != nil {
 		return nil, mcpCounterpartyList{}, err
 	}
-	aliases := make([]string, 0, len(names.counterparties.byName))
-	for _, source := range names.counterparties.byName {
-		aliases = append(aliases, names.counterparties.public(source.name))
-	}
-	slices.Sort(aliases)
-	return nil, mcpCounterpartyList{Counterparties: aliases}, nil
+	return nil, mcpCounterpartyList{Counterparties: names.counterparties.list()}, nil
 }
 
-func (f *finnMCP) listAccounts(ctx context.Context, _ *mcp.CallToolRequest, input mcpListAccountsInput) (*mcp.CallToolResult, mcpAccountList, error) {
+func (f *finnMCP) listCategories(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpCategoryList, error) {
+	names, err := f.session(req.Session).aliases.loadFlowNames(ctx, f.db)
+	if err != nil {
+		return nil, mcpCategoryList{}, err
+	}
+	return nil, mcpCategoryList{Categories: names.categories.list()}, nil
+}
+
+func (f *finnMCP) listAccounts(ctx context.Context, req *mcp.CallToolRequest, input mcpListAccountsInput) (*mcp.CallToolResult, mcpAccountList, error) {
 	var settings organizationSettings
 	if err := readMasterData(ctx, f.db, &settings); err != nil {
 		return nil, mcpAccountList{}, err
 	}
-	var names *nameAliases
-	if f.aliases != nil {
-		var err error
-		names, err = settings.accountNames(f.aliases.accounts)
-		if err != nil {
-			return nil, mcpAccountList{}, err
-		}
+	names, err := settings.accountNames(f.session(req.Session).aliases)
+	if err != nil {
+		return nil, mcpAccountList{}, err
 	}
 	byName := make(map[string]mcpAccountOption)
 	for _, org := range settings.Organizations {
@@ -68,7 +71,7 @@ func (f *finnMCP) listAccounts(ctx context.Context, _ *mcp.CallToolRequest, inpu
 
 	var snapshot financialSnapshotData
 	var raw string
-	err := f.db.QueryRowContext(ctx, "SELECT data FROM snapshots ORDER BY month DESC LIMIT 1").Scan(&raw)
+	err = f.db.QueryRowContext(ctx, "SELECT data FROM snapshots ORDER BY month DESC LIMIT 1").Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &snapshot)
 	}
@@ -87,6 +90,9 @@ func (f *finnMCP) listAccounts(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		for _, balance := range org.Balances {
 			code := strings.ToUpper(strings.TrimSpace(balance.Currency))
 			if code != "" && (currency == "" || currency == code) {
+				if f.anonymize && !mcpCurrencyCode.MatchString(code) {
+					return nil, mcpAccountList{}, invalidMCPCurrency
+				}
 				account.Balances = append(account.Balances, mcpAccountBalance{Currency: code, Tags: balance.Tags})
 			}
 		}

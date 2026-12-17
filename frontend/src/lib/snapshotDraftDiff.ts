@@ -104,15 +104,3 @@ export const summarizeSnapshotDraftChanges = (
 
   return summary;
 };
-
-export const snapshotDraftChangeCount = (summary: SnapshotDraftChangeSummary) => (
-  summary.organizationsAdded
-  + summary.organizationsRemoved
-  + summary.organizationsUpdated
-  + summary.balancesAdded
-  + summary.balancesRemoved
-  + summary.balancesUpdated
-  + summary.ratesChanged
-  + summary.notesChanged
-  + Number(summary.monthChanged)
-);

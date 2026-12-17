@@ -1,25 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BlockedStorage, MemoryStorage } from './storage.mts';
 import {
   SETTINGS_CACHE_KEY,
   readCachedSettings,
   writeCachedSettings,
-  type SettingsCacheStorage,
 } from '../src/lib/settingsCache.ts';
-
-class MemoryStorage implements SettingsCacheStorage {
-  values = new Map<string, string>();
-
-  getItem(key: string) { return this.values.get(key) ?? null; }
-
-  setItem(key: string, value: string) { this.values.set(key, value); }
-}
-
-class BlockedStorage implements SettingsCacheStorage {
-  getItem(): string | null { throw new Error('storage is blocked'); }
-
-  setItem(): void { throw new Error('storage is blocked'); }
-}
 
 test('returns nothing when there is no cache to read', () => {
   assert.equal(readCachedSettings(null), null);

@@ -1,10 +1,21 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func useTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
 
 func writeTestConfig(t *testing.T, body string) string {
 	t.Helper()
@@ -88,7 +99,10 @@ func TestLoadConfigMCPAccountNameAnonymization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FINN_MCP_ANONYMIZE_ACCOUNT_NAMES", tc.env)
 			t.Setenv("FINN_MCP_ACCOUNT_ALIASES", tc.legacyEnv)
-			cfg := LoadConfig(writeTestConfig(t, "mcp:\n  "+tc.yaml+"\n"))
+			cfg, err := loadConfig(writeTestConfig(t, "mcp:\n  "+tc.yaml+"\n"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if cfg.MCP.AnonymizeAccountNames != tc.want {
 				t.Fatalf("anonymize_account_names = %t, want %t", cfg.MCP.AnonymizeAccountNames, tc.want)
 			}
@@ -117,50 +131,71 @@ backup:
 	}
 }
 
-func TestLoadConfigReadsTheCipherKeyFromTheEnvironment(t *testing.T) {
-	t.Setenv("FINN_BACKUP_CIPHER_KEY", "key from the environment")
+func TestLoadConfigPrefersEnvironmentCipherKey(t *testing.T) {
+	t.Chdir(useTestHome(t))
+	const key = "key from the environment"
+	t.Setenv("FINN_BACKUP_CIPHER_KEY", key)
 
-	cfg := LoadConfig(writeTestConfig(t, "backup:\n  enabled: true\n"))
-
-	if cfg.Backup.CipherKey != "key from the environment" {
-		t.Fatal("cipher key does not match FINN_BACKUP_CIPHER_KEY")
-	}
-}
-
-func TestLoadConfigLetsTheEnvironmentOverrideTheConfiguredCipherKey(t *testing.T) {
-	t.Setenv("FINN_BACKUP_CIPHER_KEY", "key from the environment")
-
-	cfg := LoadConfig(writeTestConfig(t, "backup:\n  enabled: true\n  cipher_key: \"key from the file\"\n"))
-
-	if cfg.Backup.CipherKey != "key from the environment" {
-		t.Fatal("cipher key from the environment did not override the configured value")
-	}
-}
-
-func TestLoadConfigReadsTheCipherKeyFromTheEnvironmentWithoutAnyConfigFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("FINN_BACKUP_CIPHER_KEY", "key from the environment")
-
-	cfg := LoadConfig("")
-
-	if cfg.Backup.CipherKey != "key from the environment" {
-		t.Fatal("cipher key does not match FINN_BACKUP_CIPHER_KEY")
+	for _, tc := range []struct{ name, path string }{
+		{"no config", ""},
+		{"no key", writeTestConfig(t, "backup:\n  enabled: true\n")},
+		{"overrides file", writeTestConfig(t, "backup:\n  enabled: true\n  cipher_key: from-file\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if LoadConfig(tc.path).Backup.CipherKey != key {
+				t.Fatal("cipher key does not match FINN_BACKUP_CIPHER_KEY")
+			}
+		})
 	}
 }
 
 func TestLoadConfigPrefersTheExplicitPathOverTheEnvironmentHome(t *testing.T) {
-	home := t.TempDir()
+	home := useTestHome(t)
 	if err := os.MkdirAll(filepath.Join(home, ".finn"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(home, ".finn", "config.yml"), []byte("app:\n  port: 7000\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
 
 	cfg := LoadConfig(writeTestConfig(t, "app:\n  port: 9125\n"))
 
 	if cfg.App.Port != 9125 {
 		t.Fatalf("port = %d, want the explicit file to win over ~/.finn/config.yml", cfg.App.Port)
+	}
+}
+
+func TestMCPConfigFailsClosed(t *testing.T) {
+	t.Chdir(useTestHome(t))
+	if cfg, err := loadConfig("", true); err != nil || cfg.MCP.AnonymizeAccountNames {
+		t.Fatalf("unexpected defaults without a file: %v", err)
+	}
+	for _, body := range []string{
+		"mcp: [",
+		"mcp: true",
+		"mcp:\n  anonymize_acount_names: true",
+		"mcp:\n  anonymize_account_names: null",
+		"mcp:\n  account_aliases: typo",
+	} {
+		if err := os.WriteFile("config.yaml", []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig("", true); err == nil {
+			t.Errorf("accepted broken configuration %q", body)
+		}
+	}
+}
+
+func TestMCPStartupDoesNotLogPrivatePaths(t *testing.T) {
+	private := t.TempDir()
+	path := writeTestConfig(t, "mcp:\n  anonymize_account_names: true\ndatabase:\n  filename: "+filepath.Join(private, "missing.db")+"\n")
+	var logs bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(old)
+	t.Setenv("FINN_DATABASE_FILENAME", "")
+	_, err := executeCLI(t, "mcp", "--config", path)
+	if err == nil || strings.Contains(err.Error(), private) || strings.Contains(logs.String(), path) {
+		t.Fatalf("expected a path-free startup error: %v, logs: %s", err, logs.String())
 	}
 }

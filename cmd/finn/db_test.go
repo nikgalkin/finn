@@ -24,3 +24,14 @@ func newMigratedTestDB(t *testing.T, path string) *sql.DB {
 	}
 	return db
 }
+
+func assertQueryCount(t *testing.T, db *sql.DB, query string, want int) {
+	t.Helper()
+	var got int
+	if err := db.QueryRow(query).Scan(&got); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	if got != want {
+		t.Fatalf("%s: got %d, want %d", query, got, want)
+	}
+}

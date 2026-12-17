@@ -13,7 +13,7 @@ import (
 
 const commentSnapshotData = `{"comment":"Month note","rates":{"USD":90},"custom":{"keep":true},"organizations":[{"id":"bank","name":"Bank","comment":"Bank note","balances":[{"currency":"USD","amount":100,"tags":["cash"],"comment":"First note"},{"currency":"USD","amount":200,"tags":["stocks"],"comment":"Second note"}]}]}`
 
-func newSnapshotCommentTestRouter(t *testing.T) (*gin.Engine, *sql.DB) {
+func newSnapshotTestRouter(t *testing.T) (*gin.Engine, *sql.DB) {
 	t.Helper()
 	db := newMigratedTestDB(t, ":memory:")
 	if _, err := db.Exec(`INSERT INTO snapshots (id, month, data, duration_seconds) VALUES (1, '2026-08', ?, 123)`, commentSnapshotData); err != nil {
@@ -21,7 +21,7 @@ func newSnapshotCommentTestRouter(t *testing.T) (*gin.Engine, *sql.DB) {
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	setupSnapshotCommentAPI(router.Group("/api"), db)
+	setupAPI(router, db, nil, nil)
 	return router, db
 }
 
@@ -43,11 +43,10 @@ func TestSnapshotCommentEditsOnlySelectedNote(t *testing.T) {
 	for _, kind := range []string{"snapshot", "org", "balance"} {
 		for _, text := range []string{"Updated\n\"note\" 'quoted' {\"key\":true}", ""} {
 			t.Run(kind+"/"+text, func(t *testing.T) {
-				router, db := newSnapshotCommentTestRouter(t)
+				router, db := newSnapshotTestRouter(t)
 				req := commentRequest(kind)
 				req["text"] = text
-				body, _ := json.Marshal(req)
-				response := performFlowRequest(router, http.MethodPatch, "/api/snapshots/2026-08/comment", string(body))
+				response := toolsRequest(t, router, http.MethodPatch, "/api/snapshots/2026-08/comment", req)
 				if response.Code != http.StatusOK {
 					t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 				}
@@ -105,11 +104,10 @@ func TestSnapshotCommentRejectsStaleOrInvalidTargets(t *testing.T) {
 		{"missing text", func(r map[string]any) { delete(r, "text") }, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			router, db := newSnapshotCommentTestRouter(t)
+			router, db := newSnapshotTestRouter(t)
 			req := commentRequest("balance")
 			tc.change(req)
-			body, _ := json.Marshal(req)
-			response := performFlowRequest(router, http.MethodPatch, "/api/snapshots/2026-08/comment", string(body))
+			response := toolsRequest(t, router, http.MethodPatch, "/api/snapshots/2026-08/comment", req)
 			if response.Code != tc.status {
 				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body.String())
 			}
@@ -122,13 +120,12 @@ func TestSnapshotCommentRejectsStaleOrInvalidTargets(t *testing.T) {
 }
 
 func TestSnapshotCommentKeepsLatestUnrelatedChangesAndNumberPrecision(t *testing.T) {
-	router, db := newSnapshotCommentTestRouter(t)
+	router, db := newSnapshotTestRouter(t)
 	latest := strings.Replace(commentSnapshotData, `"USD":90`, `"USD":95,"precise":9007199254740993`, 1)
 	if _, err := db.Exec("UPDATE snapshots SET data = ?, duration_seconds = 456 WHERE id = 1", latest); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(commentRequest("balance"))
-	response := performFlowRequest(router, http.MethodPatch, "/api/snapshots/2026-08/comment", string(body))
+	response := toolsRequest(t, router, http.MethodPatch, "/api/snapshots/2026-08/comment", commentRequest("balance"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 	}

@@ -4,9 +4,9 @@ import {
   appendJsonPath,
   collectBranchPaths,
   describeJsonValue,
+  formatCellValue,
   formatJsonPreview,
-  parseJsonCell,
-  toSqlLiteral
+  parseJsonCell
 } from '../src/lib/sqlJson.ts';
 
 test('detects JSON objects and arrays but leaves scalars alone', () => {
@@ -47,15 +47,10 @@ test('builds SQLite JSON paths, quoting keys that need it', () => {
   assert.equal(appendJsonPath('$', 'say "hi"'), '$."say ""hi"""');
 });
 
-test('renders SQL literals, escaping embedded quotes', () => {
-  assert.equal(toSqlLiteral('T-Bank'), "'T-Bank'");
-  assert.equal(toSqlLiteral("O'Brien"), "'O''Brien'");
-  assert.equal(toSqlLiteral(77.9), '77.9');
-  assert.equal(toSqlLiteral(true), 'true');
-  assert.equal(toSqlLiteral(null), 'NULL');
-  assert.equal(toSqlLiteral(undefined), 'NULL');
-  assert.equal(toSqlLiteral({ a: 1 }), `json('{"a":1}')`);
-  assert.equal(toSqlLiteral(["it's"]), `json('["it''s"]')`);
+test('displays plain result cells without SQL quoting', () => {
+  assert.equal(formatCellValue(null), 'NULL');
+  assert.equal(formatCellValue("O'Brien"), "O'Brien");
+  assert.equal(formatCellValue(77.9), '77.9');
 });
 
 test('collects the branches that expand-all has to open', () => {

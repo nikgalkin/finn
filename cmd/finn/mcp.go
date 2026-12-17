@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,10 +22,16 @@ func newMCPCommand(appOpts *appOptions) *cobra.Command {
 		Short: "Serve Finn tools to an MCP client over standard input and output",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg := LoadConfig(appOpts.configPath)
+			cfg, err := loadConfig(appOpts.configPath, true)
+			if err != nil {
+				return err
+			}
 			opts.anonymizeAccountNames = cfg.MCP.AnonymizeAccountNames
 			db, err := openMCPDatabase(cmd.Context(), cfg, opts.demo, opts.write)
 			if err != nil {
+				if opts.anonymizeAccountNames {
+					return errors.New("cannot open the Finn database. Check the configured path and permissions in Finn")
+				}
 				return err
 			}
 			defer db.Close()
@@ -48,7 +55,8 @@ func openMCPDatabase(ctx context.Context, cfg *Config, demo, write bool) (*sql.D
 		return nil, err
 	}
 	if demo {
-		db := initDB(cfg, true)
+		// Use the path already checked for isolation, without logging it to the client.
+		db := initDatabaseAt(path, true)
 		if err := db.Close(); err != nil {
 			return nil, err
 		}
@@ -106,10 +114,73 @@ type mcpOptions struct {
 }
 
 type finnMCP struct {
+	db        *sql.DB
+	anonymize bool
+	mu        sync.Mutex
+	sessions  map[*mcp.ServerSession]*mcpSession
+}
+
+type mcpSession struct {
 	aliases *mcpAliases
-	db      *sql.DB
 	mu      sync.Mutex
-	drafts  map[*mcp.ServerSession]cashFlowDraft
+	draft   cashFlowDraft
+}
+
+// A server may have several clients. Only saved aliases and receipts are shared.
+func (f *finnMCP) session(owner *mcp.ServerSession) *mcpSession {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sessions[owner]; s != nil {
+		return s
+	}
+	s := &mcpSession{}
+	if f.anonymize {
+		s.aliases = &mcpAliases{
+			accounts: newAutomaticAliases("Account"), counterparties: newAutomaticAliases("Counterparty"),
+			categories: newAutomaticAliases("Category"),
+		}
+	}
+	f.sessions[owner] = s
+	go func() {
+		_ = owner.Wait()
+		f.mu.Lock()
+		delete(f.sessions, owner)
+		f.mu.Unlock()
+	}()
+	return s
+}
+
+// Only explicitly public validation errors may cross the anonymized boundary.
+// SDK argument errors and database errors can contain the offending values.
+type mcpPublicError string
+
+func (e mcpPublicError) Error() string { return string(e) }
+
+// Months and currency codes are public. Reject free text in those fields, even
+// in older data that did not go through the settings editor.
+var mcpCurrencyCode = regexp.MustCompile(`^[A-Za-z0-9]{2,10}$`)
+
+const (
+	invalidMCPCurrency = mcpPublicError("Invalid currency code. Use 2–10 Latin letters or digits.")
+	invalidMCPMonth    = mcpPublicError("Invalid stored month. Check the data in Finn.")
+)
+
+func maskMCPToolErrors(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		if method != "tools/call" {
+			return result, err
+		}
+		if call, ok := result.(*mcp.CallToolResult); ok && call != nil && err == nil {
+			err = call.GetError()
+		}
+		if _, safe := err.(mcpPublicError); err == nil || safe {
+			return result, nil
+		}
+		var failure mcp.CallToolResult
+		failure.SetError(errors.New("Finn could not complete the request. Check the arguments and local data."))
+		return &failure, nil
+	}
 }
 
 func newMCPServer(db *sql.DB, opts mcpOptions) *mcp.Server {
@@ -121,16 +192,18 @@ func newMCPServer(db *sql.DB, opts mcpOptions) *mcp.Server {
 	}
 	instructions := dataset + " Snapshots are read-only."
 	flowDescription := "Read Cash Flow totals and journal entries for a month, a fromMonth/toMonth range, or allMonths. Set includeEntries=false for totals alone."
-	finn := &finnMCP{db: db, drafts: make(map[*mcp.ServerSession]cashFlowDraft)}
+	finn := &finnMCP{db: db, anonymize: opts.anonymizeAccountNames, sessions: make(map[*mcp.ServerSession]*mcpSession)}
 	if opts.anonymizeAccountNames {
-		finn.aliases = &mcpAliases{accounts: newAutomaticAliases("Account"), counterparties: newAutomaticAliases("Counterparty")}
-		instructions += " Anonymization is on. Use only aliases from list_accounts for account and toAccount and from list_counterparties or journal entries for counterparty. Comments are hidden in responses. Amounts, categories and tags remain visible."
+		instructions += " Anonymization is on. Use only aliases from list_accounts for account and toAccount, list_counterparties for counterparty and list_categories for category. Aliases in snapshots and journal entries also work in this session. Comments are hidden. Tags, amounts and currencies remain visible."
 		flowDescription = "Read Cash Flow totals for a month, a fromMonth/toMonth range, or allMonths. Only request details with includeEntries=true for a single month when needed. Omit the period for the latest month."
 	}
 	if opts.write {
 		instructions += " Clarify missing or uncertain values with the user before calling prepare_cash_flow. Show the preview, including taxes and repeats, and get explicit approval before calling add_cash_flow."
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, &mcp.ServerOptions{Instructions: instructions})
+	if opts.anonymizeAccountNames {
+		server.AddReceivingMiddleware(maskMCPToolErrors)
+	}
 	closedWorld := false
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closedWorld}
 	mcp.AddTool(server, &mcp.Tool{
@@ -150,6 +223,10 @@ func newMCPServer(db *sql.DB, opts mcpOptions) *mcp.Server {
 			Name: "list_counterparties", Description: "List aliases for configured Cash Flow sources and recipients. Ask the user which alias to use if unclear.",
 			Annotations: readOnly,
 		}, finn.listCounterparties)
+		mcp.AddTool(server, &mcp.Tool{
+			Name: "list_categories", Description: "List aliases for configured Cash Flow categories. Ask which alias to use if unclear.",
+			Annotations: readOnly,
+		}, finn.listCategories)
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "get_cash_flow", Description: flowDescription + " For top expenses use includeEntries=true, kind=expense and sort=amount_desc within a currency.",

@@ -74,13 +74,16 @@ func isolatedDemoDatabasePath(cfg *Config) (string, error) {
 }
 
 func initDB(cfg *Config, isDemo bool) *sql.DB {
+	dbPath := activeDatabasePath(cfg, isDemo)
+	log.Printf("ℹ️  DB: Connecting to SQLite storage: %s\n", dbPath)
+	return initDatabaseAt(dbPath, isDemo)
+}
+
+func initDatabaseAt(dbPath string, isDemo bool) *sql.DB {
 	if isDemo {
 		log.Println("ℹ️  DB: Running in isolated DEMO environment.")
 	}
 
-	dbPath := activeDatabasePath(cfg, isDemo)
-
-	log.Printf("ℹ️  DB: Connecting to SQLite storage: %s\n", dbPath)
 	db, err := sql.Open("sqlite3", dbPath)
 	if err != nil {
 		log.Fatalf("❌ DB CRITICAL: Failed to open attachment point: %v\n", err)

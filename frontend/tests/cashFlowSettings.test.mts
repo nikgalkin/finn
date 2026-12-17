@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { flowSourceRows, serializeFlowSources } from '../src/lib/cashFlowSettings.ts';
-import { mcpAliasErrors } from '../src/lib/organizationSettings.ts';
 
 test('Cash Flow aliases and tax rates follow their source through edits and removal', () => {
   const rows = flowSourceRows({
@@ -24,15 +23,4 @@ test('Cash Flow aliases and tax rates follow their source through edits and remo
   assert.equal(reloaded[0].mcpAlias, 'Main job');
   reloaded[0].mcpAlias = ' ';
   assert.deepEqual(serializeFlowSources(reloaded).mcpAliases, {});
-});
-
-test('Cash Flow aliases must be distinct from other aliases and configured names', () => {
-  const errors = mcpAliasErrors([
-    { name: 'Employer', mcpAlias: ' Work' },
-    { name: 'Other', mcpAlias: 'work ' },
-    { name: 'Recipient', mcpAlias: ' EMPLOYER ' },
-    { name: '', mcpAlias: 'Missing source' },
-    { name: 'Shop' }
-  ], 'counterparty');
-  assert.deepEqual([...errors.keys()], [0, 1, 2, 3]);
 });

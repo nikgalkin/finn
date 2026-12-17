@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildCashFlowCharts, cashFlowBetweenSnapshots, copyFlowPeriodEntries, groupFlowsByMonth, filterTransferDetails, flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, flowPeriodEditorRows, formatTransferRate, hasSameCurrencyTransferMismatch, selectFlowBalance, serializeFlowPeriodEntries, summarizeTransferAmounts, summarizeTransferRoutes, updateFlowJournal } from '../src/lib/cashFlow.ts';
-import type { FlowEntry } from '../src/types.ts';
+import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../src/lib/flowCsv.ts';
 
 const income: FlowEntry = {
@@ -138,11 +138,13 @@ test('flags different positive amounts in a same-currency transfer at the displa
   assert.equal(hasSameCurrencyTransferMismatch({ ...transfer, amount: 0.1 + 0.2, toAmount: 0.3 }), false);
 });
 
+const transfer: FlowEntry = {
+  ...income, entryType: 'transfer', direction: 'out', counterparty: '', category: '', taxRate: 0,
+  tag: 'checking', amount: 100, toAccount: 'Broker', toCurrency: 'EUR', toAmount: 85, toTag: 'savings'
+};
+
 test('combines sending currencies per account and destination, using each monthâ€™s rate for ribbon values', () => {
-  const transfer = {
-    ...income, entryType: 'transfer', amount: 100, toAccount: 'Broker', toCurrency: 'EUR', toAmount: 85
-  };
-  const snapshots = new Map([
+  const snapshots = new Map<string, ParsedSnapshot>([
     ['2026-08', { id: 1, month: '2026-08', data: { rates: { RUB: 1, USD: 80 }, organizations: [] } }],
     ['2026-10', { id: 2, month: '2026-10', data: { rates: { RUB: 1, USD: 90, EUR: 105 }, organizations: [] } }]
   ]);
@@ -191,7 +193,6 @@ test('combines sending currencies per account and destination, using each monthâ
 });
 
 test('totals use only the visible transfers even when a hidden transfer shares the route', () => {
-  const transfer = { ...income, entryType: 'transfer', amount: 100, toAccount: 'Broker', toCurrency: 'EUR', toAmount: 85, toTag: 'savings' };
   const entries = [transfer, { ...transfer, id: transfer.id + 1, toTag: 'checking' }];
   const [route] = summarizeTransferRoutes(entries, new Map(), 'RUB', '', '');
 
@@ -204,7 +205,6 @@ test('totals use only the visible transfers even when a hidden transfer shares t
 
 test('transfer filters offer only counterparties, tags and currencies compatible with the other filters', () => {
   const all = { account: [], tag: [], currency: [] };
-  const transfer = { ...income, entryType: 'transfer', tag: 'checking', toAccount: 'Broker', toCurrency: 'EUR', toTag: 'savings' };
   const entries = [transfer, { ...transfer, toTag: '', toCurrency: 'USD' }, { ...transfer, toAccount: 'Wallet', toTag: 'cash', toCurrency: 'USD' }];
 
   assert.deepEqual(filterTransferDetails(entries, 'from', { ...all, account: ['Broker'] }).tags, ['', 'savings']);
@@ -228,7 +228,6 @@ test('transfer filters offer only counterparties, tags and currencies compatible
 });
 
 test('matches any selected value within a transfer filter and keeps selected options available for removal', () => {
-  const transfer = { ...income, entryType: 'transfer', toAccount: 'Broker', toCurrency: 'EUR', toTag: 'savings' };
   const entries = [
     transfer,
     { ...transfer, toCurrency: 'USD', toTag: 'checking' },

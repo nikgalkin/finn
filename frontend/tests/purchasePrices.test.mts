@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addPurchasePriceComparison, automaticPriceCurrency, buildPurchasePriceBreakdown, buildPurchasePriceHistory,
-  calculatePurchasePriceGroups, calculatePurchasePrices, comparePurchasePrice, getMonthlyPurchases,
+  calculatePurchasePriceGroups, comparePurchasePrice, getMonthlyPurchases,
   getPurchasePriceOptions, togglePurchasePriceBreakdown
 } from '../src/lib/purchasePrices.ts';
 import type { FlowEntry, ParsedSnapshot } from '../src/types.ts';
@@ -20,7 +20,7 @@ const transfer = (entry: Partial<FlowEntry> & Pick<FlowEntry, 'id' | 'month' | '
 });
 
 test('weights priced exchanges through the latest snapshot month and measures the covered balance', () => {
-  const report = calculatePurchasePrices([
+  const report = calculatePurchasePriceGroups([
     snapshot('2026-12', [{ id: 'broker', name: 'Broker', balances: [
       { currency: 'BTC', amount: 0.01 },
       { currency: 'BTC', amount: 0.01 },
@@ -34,10 +34,10 @@ test('weights priced exchanges through the latest snapshot month and measures th
     transfer({ id: 3, month: '2026-12', currency: 'UZS', amount: 2_500_000, toAmount: 0.004 }),
     transfer({ id: 4, month: '2026-12', currency: 'EUR', amount: 150, toAmount: 0.003 }),
     transfer({ id: 5, month: '2027-01', amount: 240, toAmount: 0.004 })
-  ]);
+  ], 'USD', 'organization');
 
   assert.equal(report.month, '2026-12');
-  const [broker] = report.organizations;
+  const [broker] = report.groups;
   assert.equal(broker.name, 'Broker');
   const [btc, usdt] = broker.assets;
   assert.equal(btc.balance, 0.02);
@@ -58,25 +58,25 @@ test('hides transfer-only organizations while carrying prices through transfers 
     transfer({ id: 2, month: '2026-06', amount: 300, toAmount: 1 }),
     transfer({ id: 1, month: '2026-06', amount: 100, toAmount: 1 })
   ];
-  const report = calculatePurchasePrices(snapshots, entries);
-  assert.deepEqual(report.organizations.map(({ name }) => name), ['Broker']);
-  assert.equal(report.organizations[0].assets[0].averagePrice, 200);
+  const report = calculatePurchasePriceGroups(snapshots, entries, 'USD', 'organization');
+  assert.deepEqual(report.groups.map(({ name }) => name), ['Broker']);
+  assert.equal(report.groups[0].assets[0].averagePrice, 200);
 
-  const withPurchase = calculatePurchasePrices(snapshots, [
+  const withPurchase = calculatePurchasePriceGroups(snapshots, [
     ...entries, transfer({ id: 5, month: '2026-06', toAccount: 'Wallet', amount: 150, toAmount: 0.5 })
-  ]);
-  const wallet = withPurchase.organizations.find(organization => organization.name === 'Wallet');
+  ], 'USD', 'organization');
+  const wallet = withPurchase.groups.find(organization => organization.name === 'Wallet');
   assert(wallet);
   assert.equal(wallet.assets[0].pricedQuantity, 1);
   assert.equal(wallet.assets[0].averagePrice, 250);
 
-  const afterExit = calculatePurchasePrices(snapshots, [
+  const afterExit = calculatePurchasePriceGroups(snapshots, [
     ...entries,
     transfer({ id: 5, month: '2026-06', toAccount: 'Wallet', amount: 150, toAmount: 0.5 }),
     transfer({ id: 6, month: '2026-06', entryType: 'external', account: 'Wallet', currency: 'BTC', amount: 1, toAmount: 0 }),
     transfer({ id: 7, month: '2026-06', currency: 'BTC', toAccount: 'Wallet', amount: 0.5, toAmount: 0.5 })
-  ]);
-  assert.deepEqual(afterExit.organizations.map(({ name }) => name), ['Broker']);
+  ], 'USD', 'organization');
+  assert.deepEqual(afterExit.groups.map(({ name }) => name), ['Broker']);
 });
 
 test('traces purchases through split transfers, fees and withdrawals to the priced snapshot balance', () => {
@@ -92,8 +92,8 @@ test('traces purchases through split transfers, fees and withdrawals to the pric
     transfer({ id: 6, month: '2026-04', toAccount: 'Wallet', amount: 250, toAmount: 0.75 }),
     transfer({ id: 7, month: '2026-04', entryType: 'external', account: 'Wallet', currency: 'BTC', amount: 0.5, toAmount: 0 })
   ];
-  const { organizations, movements } = calculatePurchasePrices(snapshots, entries);
-  const [asset] = organizations[0].assets;
+  const { groups, movements } = calculatePurchasePriceGroups(snapshots, entries, 'USD', 'organization');
+  const [asset] = groups[0].assets;
   const { purchases, transfers } = buildPurchasePriceBreakdown('Wallet', asset, movements);
   const amounts = (rows: typeof purchases) => rows.map(({ entry, quantity, cost }) => [
     entry.id, Number(quantity.toFixed(8)), Number(cost.toFixed(2))
@@ -125,13 +125,13 @@ test('recomputes costs in the selected currency using each purchase month and om
     transfer({ id: 2, month: '2026-02', amount: 100, toCurrency: 'UZS', toAmount: 1_000_000 })
   ];
 
-  const report = calculatePurchasePrices(snapshots, entries, 'RUB');
-  assert.deepEqual(report.organizations.map(organization => organization.name), ['Broker']);
-  const [asset] = report.organizations[0].assets;
+  const report = calculatePurchasePriceGroups(snapshots, entries, 'RUB', 'organization');
+  assert.deepEqual(report.groups.map(organization => organization.name), ['Broker']);
+  const [asset] = report.groups[0].assets;
   assert.equal(asset.pricedQuantity, 2_250_000);
   assert.equal(asset.averagePrice, 18_000 / 2_250_000);
-  assert.equal(calculatePurchasePrices(snapshots, entries).organizations[0].assets[0].averagePrice, 200 / 2_250_000);
-  assert.deepEqual(calculatePurchasePrices(snapshots, entries, 'EUR').organizations, []);
+  assert.equal(calculatePurchasePriceGroups(snapshots, entries, 'USD', 'organization').groups[0].assets[0].averagePrice, 200 / 2_250_000);
+  assert.deepEqual(calculatePurchasePriceGroups(snapshots, entries, 'EUR', 'organization').groups, []);
 });
 
 test('combines currency costs after capping each account and counts split purchases only once', () => {
@@ -338,10 +338,10 @@ test('charts the current comparison after the final purchase without rewriting h
   const month = '2026-03';
   const snapshots = [snapshot(month, [{ id: 'broker', name: 'Broker', balances: [{ currency: 'BTC', amount: 1 }] }])];
   snapshots[0].data.sourceRates!.BTC = 80 * 45_000;
-  const { organizations, movements } = calculatePurchasePrices(snapshots, [
+  const { groups, movements } = calculatePurchasePriceGroups(snapshots, [
     transfer({ id: 1, month, amount: 40_000, toAmount: 1 })
-  ]);
-  const asset = organizations[0].assets[0];
+  ], 'USD', 'organization');
+  const asset = groups[0].assets[0];
   const { points } = buildPurchasePriceHistory(asset, 'USD', snapshots, getMonthlyPurchases('Broker', 'BTC', movements));
   const latestRates = { btc: 1 / 62_500 };
   const latest = addPurchasePriceComparison(points, comparePurchasePrice(asset, 'USD', { latestRates }));
@@ -368,10 +368,10 @@ test('uses the displayed inverse quote and leaves a gap when the latest snapshot
   const february = snapshot('2026-02', [{ id: 'broker', name: 'Broker', balances: [{ currency: 'UZS', amount: 500_000 }] }]);
   delete february.data.sourceRates!.UZS;
   const snapshots = [february, january];
-  const { organizations } = calculatePurchasePrices(snapshots, [
+  const { groups } = calculatePurchasePriceGroups(snapshots, [
     transfer({ id: 1, month: january.month, amount: 50, toAmount: 500_000, toCurrency: 'UZS' })
-  ]);
-  const asset = organizations[0].assets[0];
+  ], 'USD', 'organization');
+  const asset = groups[0].assets[0];
   const { points } = buildPurchasePriceHistory(asset, 'USD', snapshots);
   const chart = addPurchasePriceComparison(points, comparePurchasePrice(asset, 'USD', { customRate: 8_000 }));
   assert.deepEqual(chart.comparisonPoint, { month: 'Custom', average: 10_000, comparisonRate: 8_000 });
@@ -388,7 +388,7 @@ test('compares the latest snapshot with purchase prices even when quotes display
   february.data.sourceRates!.UZS = 0.0088;
   february.data.sourceRates!.USDT = 80;
   const entries = [transfer({ id: 1, month: january.month, amount: 50, toAmount: 500_000, toCurrency: 'UZS' })];
-  const assets = calculatePurchasePrices([january, february], entries).organizations[0].assets;
+  const assets = calculatePurchasePriceGroups([january, february], entries, 'USD', 'organization').groups[0].assets;
 
   const [usdt, uzs] = assets.map(asset => comparePurchasePrice(asset, 'USD'));
   assert.equal(usdt.snapshot, 1);
@@ -403,10 +403,11 @@ test('compares the latest snapshot with purchase prices even when quotes display
 
   // A missing latest rate should not bring back the rate from January.
   delete february.data.sourceRates!.UZS;
-  const withoutRate = calculatePurchasePrices([january, february], entries).organizations[0].assets[1];
-  assert.equal(comparePurchasePrice(withoutRate, 'USD').snapshot, null);
-  assert.equal(comparePurchasePrice(withoutRate, 'USD').changePercent, null);
-  assert.equal(comparePurchasePrice(withoutRate, 'USD').unrealizedGain, null);
+  const withoutRate = calculatePurchasePriceGroups([january, february], entries, 'USD', 'organization').groups[0].assets[1];
+  const missing = comparePurchasePrice(withoutRate, 'USD');
+  assert.equal(missing.snapshot, null);
+  assert.equal(missing.changePercent, null);
+  assert.equal(missing.unrealizedGain, null);
 });
 
 test('values just the priced units at the latest or custom rate without changing the snapshot', () => {

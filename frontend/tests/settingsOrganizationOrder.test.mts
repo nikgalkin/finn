@@ -70,13 +70,17 @@ test('MCP aliases survive reordering, archiving and the settings round trip', ()
   assert.deepEqual(JSON.parse(JSON.stringify(cleared)), { name: 'Private', country: 'USA', color: '#aabbcc' });
 });
 
-test('MCP aliases must be unambiguous across active and archived names', () => {
-  const errors = mcpAliasErrors([
+test('MCP aliases must be distinct from each other and from all names, including archived ones', () => {
+  const rows = [
     { name: 'First', mcpAlias: ' Savings ' },
     { name: 'Second', archivedAt: '2026-01-01', mcpAlias: 'sAvInGs' },
     { name: 'Third', mcpAlias: '  SECOND' },
     { name: '', mcpAlias: 'No account' },
     { name: 'Last' }
-  ], 'organization');
-  assert.deepEqual([...errors.keys()], [0, 1, 2, 3]);
+  ];
+  for (const kind of ['organization', 'counterparty', 'category'] as const) {
+    const errors = mcpAliasErrors(rows, kind);
+    assert.deepEqual([...errors.keys()], [0, 1, 2, 3], kind);
+    assert.match(errors.get(2)!, new RegExp(kind));
+  }
 });

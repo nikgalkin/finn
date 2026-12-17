@@ -232,7 +232,24 @@ func (m flowMatch) duplicate() bool {
 	return !m.DifferentTags && (m.EntryID != 0 || m.PreviousRow != 0)
 }
 
-func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntryRequest, includeHints bool) ([]flowMatch, error) {
+type flowMatchOptions struct {
+	includeHints bool
+	foldNames    bool
+}
+
+// Aliases ignore capitalization. Compare their targets the same way without
+// changing the values stored in the journal or shown in tag hints.
+func (opts flowMatchOptions) key(entry FlowEntryRequest) FlowEntryRequest {
+	if opts.foldNames {
+		entry.Account = aliasKey(entry.Account)
+		entry.ToAccount = aliasKey(entry.ToAccount)
+		entry.Counterparty = aliasKey(entry.Counterparty)
+		entry.Category = aliasKey(entry.Category)
+	}
+	return entry
+}
+
+func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntryRequest, opts flowMatchOptions) ([]flowMatch, error) {
 	months := make(map[string]bool)
 	var args []any
 	var placeholders []string
@@ -243,7 +260,16 @@ func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntr
 			months[entry.Month] = true
 		}
 	}
-	existing, err := readFlowEntries(ctx, db, "WHERE month IN ("+strings.Join(placeholders, ",")+") ORDER BY id", args...)
+	where := "WHERE month IN (" + strings.Join(placeholders, ",") + ")"
+	// A match always has the exact sent amount. For small batches avoid
+	// reading and indexing entire months of unrelated journal rows.
+	if len(entries) > 0 && len(entries) <= 50 {
+		where += " AND amount IN (?" + strings.Repeat(",?", len(entries)-1) + ")"
+		for _, entry := range entries {
+			args = append(args, entry.Amount)
+		}
+	}
+	existing, err := readFlowEntries(ctx, db, where+" ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +278,7 @@ func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntr
 	byMovement := make(map[FlowEntryRequest]flowMatch)
 	remember := func(entry FlowEntryRequest, match flowMatch) {
 		exact[entry] = match
-		if includeHints {
+		if opts.includeHints {
 			match.Tag, match.ToTag = entry.Tag, entry.ToTag
 			match.DifferentTags = true
 			entry.Tag, entry.ToTag = "", ""
@@ -261,15 +287,16 @@ func findFlowMatches(ctx context.Context, db flowEntryReader, entries []FlowEntr
 	}
 	for _, row := range existing {
 		if entry, issue := normalizeFlowEntryRequest(row.FlowEntryRequest); issue == "" {
-			remember(entry, flowMatch{EntryID: row.ID})
+			remember(opts.key(entry), flowMatch{EntryID: row.ID})
 		}
 	}
 	matches := make([]flowMatch, len(entries))
 	for i, entry := range entries {
+		entry = opts.key(entry)
 		match := exact[entry]
 		// Older MCP versions multiplied floats directly. Check the adjacent
 		// floats for the received amount without rounding crypto to cents.
-		if includeHints && !match.duplicate() && entry.EntryType == "transfer" {
+		if opts.includeHints && !match.duplicate() && entry.EntryType == "transfer" {
 			key := entry
 			for _, toward := range []float64{0, math.Inf(1)} {
 				key.ToAmount = math.Nextafter(entry.ToAmount, toward)
@@ -298,7 +325,7 @@ func importFlowEntries(ctx context.Context, db *sql.DB, entries []FlowEntryReque
 	defer tx.Rollback()
 	var matches []flowMatch
 	if !allowDuplicates {
-		matches, err = findFlowMatches(ctx, tx, entries, false)
+		matches, err = findFlowMatches(ctx, tx, entries, flowMatchOptions{})
 		if err != nil {
 			return result, err
 		}

@@ -128,18 +128,19 @@ func TestOrganizationAliasSettings(t *testing.T) {
 	}
 }
 
-func TestCounterpartyAliasSettings(t *testing.T) {
+func TestCashFlowAliasSettings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newMigratedTestDB(t, ":memory:")
 	router := gin.New()
 	setupAPI(router, db, nil, nil)
-	save := func(aliases string) int {
+	save := func(aliases, categories string) int {
 		return toolsRequest(t, router, http.MethodPost, "/api/settings", gin.H{
-			"value": `{"cashFlow":{"sources":["Employer","Shop"],"mcpAliases":` + aliases + `}}`,
+			"value": `{"cashFlow":{"sources":["Employer","Shop"],"mcpAliases":` + aliases +
+				`,"categories":["Employer","Shop"],"mcpCategoryAliases":` + categories + `}}`,
 		}).Code
 	}
-	if save(`{"Employer":"Work"}`) != http.StatusOK {
-		t.Fatal("could not save counterparty alias")
+	if save(`{"Employer":"Work"}`, `{"Shop":"Home"}`) != http.StatusOK {
+		t.Fatal("could not save Cash Flow aliases")
 	}
 	for _, aliases := range []string{
 		`{"Employer":"Work","Shop":" work "}`,
@@ -149,12 +150,13 @@ func TestCounterpartyAliasSettings(t *testing.T) {
 		`{"Unknown":"Other"}`,
 		`{"Shop":true}`,
 	} {
-		if save(aliases) != http.StatusBadRequest {
+		if save(aliases, `{}`) != http.StatusBadRequest || save(`{}`, aliases) != http.StatusBadRequest {
 			t.Fatalf("accepted invalid counterparty aliases: %s", aliases)
 		}
 	}
 	var settings mcpSettings
-	if err := readMasterData(t.Context(), db, &settings); err != nil || settings.CashFlow.MCPAliases["Employer"] != "Work" {
+	if err := readMasterData(t.Context(), db, &settings); err != nil || settings.CashFlow.MCPAliases["Employer"] != "Work" ||
+		settings.CashFlow.MCPCategoryAliases["Shop"] != "Home" {
 		t.Fatalf("lost saved alias: %+v, %v", settings, err)
 	}
 }

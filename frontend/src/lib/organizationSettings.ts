@@ -20,7 +20,7 @@ export function normalizeOrganizations(organizations: unknown): ConfiguredOrgani
   });
 }
 
-export function mcpAliasErrors(rows: readonly Pick<ConfiguredOrganization, 'name' | 'mcpAlias'>[], kind: 'organization' | 'counterparty') {
+export function mcpAliasErrors(rows: readonly Pick<ConfiguredOrganization, 'name' | 'mcpAlias'>[], kind: 'organization' | 'counterparty' | 'category') {
   const names = new Set(rows.map(row => organizationKey(row.name)));
   const used = new Map<string, number>();
   const errors = new Map<number, string>();
