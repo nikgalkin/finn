@@ -33,9 +33,7 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 		{name: "plain", cipherKey: "", extension: "." + extRaw},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("USERPROFILE", home)
+			home := useTestHome(t)
 
 			targetDir := t.TempDir()
 			cfg := &Config{
@@ -109,66 +107,16 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 			if afterBackupRows != 0 {
 				t.Fatal("a row written after the backup survived the restore")
 			}
+
+			copies, err := filepath.Glob(filepath.Join(home, ".finn", cfg.Database.Filename+".bak_*"))
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("expected one emergency copy, got %v (%v)", copies, err)
+			}
+			replaced := openTestSQLite(t, copies[0])
+			if err := replaced.QueryRow("SELECT data FROM snapshots WHERE month = '2026-02'").Scan(&data); err != nil || data != `{"lost":true}` {
+				t.Fatalf("pre-restore snapshot missing from emergency copy: %q (%v)", data, err)
+			}
 		})
-	}
-}
-
-func TestRestoreKeepsAnEmergencyCopyOfTheReplacedDatabase(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
-	targetDir := t.TempDir()
-	cfg := &Config{
-		Database: DBConfig{Filename: "finn_test.db"},
-		Backup: BackupConfig{
-			Enabled: true,
-			Targets: []BackupTarget{{Name: "test", Path: targetDir, Retention: 10}},
-		},
-	}
-
-	db := initDB(cfg, false)
-	if _, err := db.Exec(
-		"INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2026-01', '{\"kept\":true}', 7)",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
-		t.Fatalf("backup status = %q, want success: %+v", report.Status, report)
-	}
-	if _, err := db.Exec(
-		"INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2026-03', '{\"replaced\":true}', 3)",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := RunRestoreJob(cfg, backupFileIn(t, targetDir)); err != nil {
-		t.Fatal(err)
-	}
-
-	entries, err := os.ReadDir(filepath.Join(home, ".finn"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var safetyCopies []string
-	for _, entry := range entries {
-		if strings.Contains(entry.Name(), ".bak_") {
-			safetyCopies = append(safetyCopies, entry.Name())
-		}
-	}
-	if len(safetyCopies) != 1 {
-		t.Fatalf("emergency copies = %v, want exactly one", safetyCopies)
-	}
-
-	replaced, err := os.ReadFile(filepath.Join(home, ".finn", safetyCopies[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(string(replaced), "SQLite format 3") {
-		t.Fatal("emergency copy is not a SQLite database")
 	}
 }
 

@@ -275,54 +275,32 @@ func mustGenerateBackupCipherKey(t *testing.T) string {
 }
 
 func TestRunBackupJobDetectsFlowOnlyChanges(t *testing.T) {
-	db := newBackupTestDB(t)
-	targetDir := t.TempDir()
-	cfg := &Config{Backup: BackupConfig{
-		Enabled:       true,
-		OnlyIfChanged: true,
-		Targets:       []BackupTarget{{Name: "test", Path: targetDir, Retention: 10}},
-	}}
-
-	if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
-		t.Fatalf("initial backup status = %q, want success: %+v", report.Status, report)
-	}
-	if _, err := db.Exec(`
-		INSERT INTO flow_entries (month, direction, counterparty, currency, amount, category, comment)
-		VALUES ('2026-07', 'in', 'Acme', 'USD', 1000, 'Salary', '')
-	`); err != nil {
-		t.Fatal(err)
-	}
-	if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
-		t.Fatalf("flow-only backup status = %q, want success: %+v", report.Status, report)
-	}
-	if got := backupFileCount(t, targetDir); got != 2 {
-		t.Fatalf("backup count after flow-only change = %d, want 2", got)
-	}
-}
-
-func TestRunBackupJobDetectsCashFlowTransferOnlyChanges(t *testing.T) {
-	db := newBackupTestDB(t)
-	targetDir := t.TempDir()
-	cfg := &Config{Backup: BackupConfig{
-		Enabled:       true,
-		OnlyIfChanged: true,
-		Targets:       []BackupTarget{{Name: "test", Path: targetDir, Retention: 10}},
-	}}
-
-	if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
-		t.Fatalf("initial backup status = %q, want success: %+v", report.Status, report)
-	}
-	if _, err := db.Exec(`
-		INSERT INTO flow_entries (month, entry_type, direction, counterparty, account, currency, amount, category, comment, to_account, to_currency, to_amount)
-		VALUES ('2026-07', 'transfer', 'out', '', 'Alfa', 'RUB', 100000, '', 'P2P', 'Broker', 'USD', 1100)
-	`); err != nil {
-		t.Fatal(err)
-	}
-	if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
-		t.Fatalf("transfer-only backup status = %q, want success: %+v", report.Status, report)
-	}
-	if got := backupFileCount(t, targetDir); got != 2 {
-		t.Fatalf("backup count after transfer-only change = %d, want 2", got)
+	for _, tc := range []struct{ name, change string }{
+		{"external", `INSERT INTO flow_entries (month, direction, counterparty, currency, amount)
+			VALUES ('2026-07', 'in', 'Acme', 'USD', 1000)`},
+		{"received amount", `UPDATE flow_entries SET to_amount = 1200 WHERE entry_type = 'transfer'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newBackupTestDB(t)
+			if _, err := db.Exec(`INSERT INTO flow_entries (month, entry_type, direction, counterparty, account, currency, amount, to_account, to_currency, to_amount)
+				VALUES ('2026-07', 'transfer', 'out', '', 'Alfa', 'RUB', 100000, 'Broker', 'USD', 1100)`); err != nil {
+				t.Fatal(err)
+			}
+			targetDir := t.TempDir()
+			cfg := &Config{Backup: BackupConfig{
+				Enabled: true, OnlyIfChanged: true,
+				Targets: []BackupTarget{{Name: "test", Path: targetDir, Retention: 10}},
+			}}
+			if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess {
+				t.Fatalf("initial backup failed: %+v", report)
+			}
+			if _, err := db.Exec(tc.change); err != nil {
+				t.Fatal(err)
+			}
+			if report := RunBackupJob(cfg, db); report.Status != backupStatusSuccess || backupFileCount(t, targetDir) != 2 {
+				t.Fatalf("expected a second backup after journal edit: %+v", report)
+			}
+		})
 	}
 }
 
@@ -477,81 +455,53 @@ func TestRunBackupJobReportsPartialTargetFailure(t *testing.T) {
 	}
 }
 
-func TestRunBackupJobCreatesBackupWithWarningInWriteOnlyTarget(t *testing.T) {
+func TestRunBackupJobWarnsForWriteOnlyTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits are not enforced consistently on Windows")
 	}
+	for _, tc := range []struct {
+		name              string
+		withHealthyTarget bool
+	}{
+		{"only target", false},
+		{"alongside a healthy target", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "write-only")
+			if err := os.Mkdir(dir, 0300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+			if _, err := os.ReadDir(dir); err == nil {
+				t.Skip("test environment can read a directory without read permission")
+			}
 
-	db := newBackupTestDB(t)
-	targetDir := filepath.Join(t.TempDir(), "write-only")
-	if err := os.Mkdir(targetDir, 0300); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(targetDir, 0700) })
-	if _, err := os.ReadDir(targetDir); err == nil {
-		t.Skip("test environment can read a directory without read permission")
-	}
-
-	cfg := &Config{Backup: BackupConfig{
-		Enabled: true,
-		Targets: []BackupTarget{{Name: "write-only", Path: targetDir, Retention: 10}},
-	}}
-	report := RunBackupJob(cfg, db)
-
-	if report.Status != backupStatusPartial {
-		t.Fatalf("backup status = %q, want %q: %+v", report.Status, backupStatusPartial, report)
-	}
-	if report.Targets[0].Status != "created_with_warning" || !strings.Contains(report.Targets[0].Error, "old backups may not be cleaned up") {
-		t.Fatalf("unexpected target result: %+v", report.Targets[0])
-	}
-
-	if err := os.Chmod(targetDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if got := backupFileCount(t, targetDir); got != 1 {
-		t.Fatalf("backup count = %d, want 1 for a writable target", got)
-	}
-}
-
-func TestRunBackupJobReportsOnlyWriteOnlyTargetWithWarning(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("directory permission bits are not enforced consistently on Windows")
-	}
-
-	db := newBackupTestDB(t)
-	healthyTarget := t.TempDir()
-	unreadableTarget := filepath.Join(t.TempDir(), "write-only")
-	if err := os.Mkdir(unreadableTarget, 0300); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(unreadableTarget, 0700) })
-	if _, err := os.ReadDir(unreadableTarget); err == nil {
-		t.Skip("test environment can read a directory without read permission")
-	}
-
-	cfg := &Config{Backup: BackupConfig{
-		Enabled: true,
-		Targets: []BackupTarget{
-			{Name: "healthy", Path: healthyTarget, Retention: 10},
-			{Name: "write-only", Path: unreadableTarget, Retention: 10},
-		},
-	}}
-	report := RunBackupJob(cfg, db)
-
-	if report.Status != backupStatusPartial {
-		t.Fatalf("backup status = %q, want %q: %+v", report.Status, backupStatusPartial, report)
-	}
-	if report.Targets[0].Status != "created" || report.Targets[1].Status != "created_with_warning" {
-		t.Fatalf("unexpected target results: %+v", report.Targets)
-	}
-	if got := backupFileCount(t, healthyTarget); got != 1 {
-		t.Fatalf("healthy backup count = %d, want 1", got)
-	}
-	if err := os.Chmod(unreadableTarget, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if got := backupFileCount(t, unreadableTarget); got != 1 {
-		t.Fatalf("write-only backup count = %d, want 1", got)
+			var targets []BackupTarget
+			if tc.withHealthyTarget {
+				targets = append(targets, BackupTarget{Name: "healthy", Path: t.TempDir(), Retention: 10})
+			}
+			targets = append(targets, BackupTarget{Name: "write-only", Path: dir, Retention: 10})
+			cfg := &Config{Backup: BackupConfig{Enabled: true, Targets: targets}}
+			report := RunBackupJob(cfg, newBackupTestDB(t))
+			if report.Status != backupStatusPartial || len(report.Targets) != len(targets) {
+				t.Fatalf("unexpected backup report: %+v", report)
+			}
+			warning := report.Targets[len(targets)-1]
+			if warning.Status != "created_with_warning" || !strings.Contains(warning.Error, "old backups may not be cleaned up") {
+				t.Fatalf("unexpected warning: %+v", warning)
+			}
+			if tc.withHealthyTarget && report.Targets[0].Status != "created" {
+				t.Fatalf("unexpected healthy target result: %+v", report.Targets[0])
+			}
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range targets {
+				if got := backupFileCount(t, target.Path); got != 1 {
+					t.Fatalf("%s backup count = %d, want 1", target.Name, got)
+				}
+			}
+		})
 	}
 }
 

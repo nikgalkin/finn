@@ -37,7 +37,7 @@ type mcpFlowFields struct {
 	Currency     string  `json:"currency" jsonschema:"Currency code, such as USD, EUR or RUB."`
 	Amount       float64 `json:"amount" jsonschema:"Positive amount sent or received. Use gross income before tax."`
 	TaxRate      float64 `json:"taxRate" jsonschema:"Tax percentage on income, from 0 to 100."`
-	Category     string  `json:"category,omitempty"`
+	Category     string  `json:"category,omitempty" jsonschema:"Cash Flow category. With anonymization use a category alias from list_categories or the journal."`
 	Comment      string  `json:"comment,omitempty" jsonschema:"With anonymization a supplied comment is saved but hidden from all responses."`
 	ToAccount    string  `json:"toAccount,omitempty" jsonschema:"Receiving account for an internal transfer."`
 	ToTag        string  `json:"toTag,omitempty"`
@@ -67,38 +67,38 @@ type mcpCashFlow struct {
 	NextAfterID   int64                        `json:"nextAfterId,omitempty"`
 }
 
-func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input mcpCashFlowInput) (*mcp.CallToolResult, mcpCashFlow, error) {
+func (f *finnMCP) getCashFlow(ctx context.Context, req *mcp.CallToolRequest, input mcpCashFlowInput) (*mcp.CallToolResult, mcpCashFlow, error) {
 	const maxPageSize = 25
 	period := input.mcpCashFlowPeriod
 	hasRange := period.FromMonth != "" || period.ToMonth != ""
 	hasMonth := period.Month != ""
 	if (hasRange && hasMonth) || (period.AllMonths && (hasRange || hasMonth)) {
-		return nil, mcpCashFlow{}, errors.New("choose one period: month, fromMonth and toMonth, or allMonths")
+		return nil, mcpCashFlow{}, mcpPublicError("choose one period: month, fromMonth and toMonth, or allMonths")
 	}
 	if hasMonth && !flowMonthPattern.MatchString(period.Month) {
-		return nil, mcpCashFlow{}, errors.New("month must use YYYY-MM format")
+		return nil, mcpCashFlow{}, mcpPublicError("month must use YYYY-MM format")
 	}
 	if hasRange && (!flowMonthPattern.MatchString(period.FromMonth) || !flowMonthPattern.MatchString(period.ToMonth) || period.FromMonth > period.ToMonth) {
-		return nil, mcpCashFlow{}, errors.New("supply fromMonth and toMonth in YYYY-MM format with fromMonth no later than toMonth")
+		return nil, mcpCashFlow{}, mcpPublicError("supply fromMonth and toMonth in YYYY-MM format with fromMonth no later than toMonth")
 	}
-	includeEntries := f.aliases == nil
+	includeEntries := !f.anonymize
 	if input.IncludeEntries != nil {
 		includeEntries = *input.IncludeEntries
 	}
-	if f.aliases != nil && includeEntries && (period.AllMonths || period.FromMonth != period.ToMonth) {
-		return nil, mcpCashFlow{}, errors.New("anonymized entries are available for one month only. Set includeEntries to false for totals across months")
+	if f.anonymize && includeEntries && (period.AllMonths || period.FromMonth != period.ToMonth) {
+		return nil, mcpCashFlow{}, mcpPublicError("anonymized entries are available for one month only. Set includeEntries to false for totals across months")
 	}
 	if !includeEntries && input.AfterID != 0 {
-		return nil, mcpCashFlow{}, errors.New("afterId requires includeEntries=true")
+		return nil, mcpCashFlow{}, mcpPublicError("afterId requires includeEntries=true")
 	}
 	if input.AfterID < 0 || (input.AfterID != 0 && !hasMonth && !hasRange && !period.AllMonths) {
-		return nil, mcpCashFlow{}, errors.New("provide an explicit period and a positive afterId when requesting another page")
+		return nil, mcpCashFlow{}, mcpPublicError("provide an explicit period and a positive afterId when requesting another page")
 	}
 	if input.Limit < 0 || input.Limit > maxPageSize {
-		return nil, mcpCashFlow{}, fmt.Errorf("limit must be between 1 and %d", maxPageSize)
+		return nil, mcpCashFlow{}, mcpPublicError(fmt.Sprintf("limit must be between 1 and %d", maxPageSize))
 	}
 	if input.Sort != "" && input.Sort != "amount_desc" {
-		return nil, mcpCashFlow{}, errors.New("sort must be amount_desc or omitted")
+		return nil, mcpCashFlow{}, mcpPublicError("sort must be amount_desc or omitted")
 	}
 	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -110,6 +110,9 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 		coalesce((SELECT min(month) FROM flow_entries), ''),
 		coalesce((SELECT max(month) FROM flow_entries), '')`).Scan(&earliestMonth, &latestMonth); err != nil {
 		return nil, mcpCashFlow{}, err
+	}
+	if f.anonymize && (earliestMonth != "" && !flowMonthPattern.MatchString(earliestMonth) || latestMonth != "" && !flowMonthPattern.MatchString(latestMonth)) {
+		return nil, mcpCashFlow{}, invalidMCPMonth
 	}
 	var conditions []string
 	var args []any
@@ -133,7 +136,7 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 	case "transfer":
 		conditions = append(conditions, "entry_type = 'transfer'")
 	default:
-		return nil, mcpCashFlow{}, errors.New("kind must be income, expense, transfer, or omitted")
+		return nil, mcpCashFlow{}, mcpPublicError("kind must be income, expense, transfer, or omitted")
 	}
 	if currency := strings.ToUpper(strings.TrimSpace(input.Currency)); currency != "" {
 		conditions = append(conditions, "currency = ?")
@@ -165,6 +168,9 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 		output.Count += count
 		output.TransferCount += transfers
 		if count > transfers {
+			if f.anonymize && !mcpCurrencyCode.MatchString(currency) {
+				return nil, mcpCashFlow{}, invalidMCPCurrency
+			}
 			output.ByCurrency[currency] = totals
 		}
 	}
@@ -184,7 +190,7 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 			var amount float64
 			err := tx.QueryRowContext(ctx, "SELECT currency, amount FROM flow_entries"+where(append(conditions, "id=?")), append(args, input.AfterID)...).Scan(&currency, &amount)
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, mcpCashFlow{}, errors.New("afterId no longer matches this sorted result; restart without afterId")
+				return nil, mcpCashFlow{}, mcpPublicError("afterId no longer matches this sorted result; restart without afterId")
 			}
 			if err != nil {
 				return nil, mcpCashFlow{}, err
@@ -208,14 +214,21 @@ func (f *finnMCP) getCashFlow(ctx context.Context, _ *mcp.CallToolRequest, input
 		entries = entries[:limit]
 		output.NextAfterID = entries[limit-1].ID
 	}
-	names, err := f.loadFlowNames(ctx, tx)
+	names, err := f.session(req.Session).aliases.loadFlowNames(ctx, tx)
 	if err != nil {
 		return nil, mcpCashFlow{}, err
 	}
 	for _, entry := range entries {
+		if f.anonymize && !entry.validMCPCurrencies() {
+			return nil, mcpCashFlow{}, invalidMCPCurrency
+		}
 		output.Entries = append(output.Entries, mcpFlowRow{entry.ID, names.fields(entry.FlowEntryRequest)})
 	}
 	return nil, output, nil
+}
+
+func (entry FlowEntryRequest) validMCPCurrencies() bool {
+	return mcpCurrencyCode.MatchString(entry.Currency) && (entry.ToCurrency == "" || mcpCurrencyCode.MatchString(entry.ToCurrency))
 }
 
 type mcpCashFlowAddInput struct {
@@ -238,11 +251,16 @@ func (f *finnMCP) addCashFlow(ctx context.Context, request *mcp.CallToolRequest,
 			Status: "not_applied", Message: "Nothing saved. Run prepare_cash_flow and confirm the preview before saving with its draftId.",
 		}, nil
 	}
-	result, err := f.saveCashFlowDraft(ctx, request.Session, input.DraftID)
-	result.DraftID = input.DraftID
+	result, err := f.saveCashFlowDraft(ctx, f.session(request.Session), input.DraftID)
+	if !f.anonymize || result.Status == "saved_to_journal" {
+		result.DraftID = input.DraftID
+	}
 	if err != nil {
 		result.Status = "unknown"
-		result.Message = "Finn could not verify the save. Retry this draft ID or check the journal before creating another draft. " + err.Error()
+		result.Message = "Finn could not verify the save. Retry this draft ID or check the journal before creating another draft."
+		if !f.anonymize {
+			result.Message += " " + err.Error()
+		}
 	}
 	if result.Status == "saved_to_journal" {
 		result.Message = "Saved in Cash Flow. Report the entry IDs."

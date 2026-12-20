@@ -29,6 +29,24 @@ func openMCPTestSession(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 	return session
 }
 
+// Inspect text and structured content before decoding can drop unexpected fields.
+func checkMCPResponse(t *testing.T, result *mcp.CallToolResult, forbidden ...string) {
+	t.Helper()
+	if len(forbidden) == 0 {
+		return
+	}
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.ToLower(string(wire))
+	for _, value := range forbidden {
+		if strings.Contains(body, strings.ToLower(value)) {
+			t.Fatalf("MCP exposed %q in %s", value, wire)
+		}
+	}
+}
+
 func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name string, input any, forbidden ...string) T {
 	t.Helper()
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: input})
@@ -38,19 +56,7 @@ func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name strin
 	if result.IsError {
 		t.Fatalf("%s: %+v", name, result.Content)
 	}
-	if len(forbidden) > 0 {
-		// Inspect both text and structured content before decoding drops extra fields.
-		wire, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := strings.ToLower(string(wire))
-		for _, value := range forbidden {
-			if strings.Contains(body, strings.ToLower(value)) {
-				t.Fatalf("%s exposed %q in %s", name, value, wire)
-			}
-		}
-	}
+	checkMCPResponse(t, result, forbidden...)
 	raw, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
@@ -62,12 +68,13 @@ func callMCPDemoTool[T any](t *testing.T, session *mcp.ClientSession, name strin
 	return out
 }
 
-func requireMCPDemoToolError(t *testing.T, session *mcp.ClientSession, name string, input any, contains string) *mcp.CallToolResult {
+func requireMCPDemoToolError(t *testing.T, session *mcp.ClientSession, name string, input any, contains string, forbidden ...string) *mcp.CallToolResult {
 	t.Helper()
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: input})
 	if err != nil || !result.IsError || len(result.Content) != 1 {
 		t.Fatalf("expected %q from %s, got %+v, %v", contains, name, result, err)
 	}
+	checkMCPResponse(t, result, forbidden...)
 	message, ok := result.Content[0].(*mcp.TextContent)
 	if !ok || !strings.Contains(message.Text, contains) {
 		t.Fatalf("expected %q, got %+v", contains, result.Content[0])
@@ -308,8 +315,13 @@ func TestMCPDemoReadsAndWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(tools.Tools) != 4 {
-			t.Fatalf("read-only server listed %d tools, want 4", len(tools.Tools))
+		var names []string
+		for _, tool := range tools.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"get_cash_flow", "get_snapshot", "list_accounts", "net_worth_history"}) {
+			t.Fatalf("unexpected read-only tools: %v", names)
 		}
 		if _, err := readOnly.ExecContext(t.Context(), "DELETE FROM flow_entries WHERE 0"); err == nil {
 			t.Fatal("expected a read-only SQLite connection")
@@ -391,12 +403,15 @@ func TestMCPCompleteBatchesOnly(t *testing.T) {
 	requireMCPDemoToolError(t, session, "add_cash_flow", stale, "Nothing written")
 	invalid := row
 	invalid.Amount = 0
-	for range 65 {
-		if p := prepareRows(t, session, invalid); p.DraftID != "" || p.Ready {
-			t.Fatalf("invalid preview allocated a draft: %+v", p)
-		}
+	if p := prepareRows(t, session, invalid); p.DraftID != "" || p.Ready {
+		t.Fatalf("invalid preview allocated a draft: %+v", p)
 	}
-	first := prepareRows(t, session, row)
+	batch := slices.Repeat([]mcpFlowInputRow{row}, 51)
+	requireMCPDemoToolError(t, session, "prepare_cash_flow", mcpPrepareInput{Entries: batch}, "1 to 50")
+	first := prepareRows(t, session, batch[:50]...)
+	if !first.Ready || first.WouldAdd != 1 || first.Skipped != 49 {
+		t.Fatalf("maximum batch did not preview correctly: %+v", first)
+	}
 	second := prepareRows(t, session, row)
 	parallel := prepareRows(t, other, row)
 	requireMCPDemoToolError(t, session, "add_cash_flow", mcpCashFlowAddInput{DraftID: first.DraftID}, "Nothing written")

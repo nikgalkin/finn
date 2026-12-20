@@ -2,15 +2,23 @@ import type { FlowEntry, ParsedSnapshot } from '../types';
 import { groupFlowsByMonth, sortFlowEntries, transferEndpointKey } from './cashFlow.ts';
 import { getFetchedCurrencyRate } from './exchangeRates.ts';
 import { calculateRateChangePercent } from './financialCalculators.ts';
-import { convertHistoricalAmount, orientExchangeRate } from './finance.ts';
-import { toNumber } from './number.ts';
+import { convertHistoricalAmount, missingHistoricalRates, orientExchangeRate } from './finance.ts';
 import { parseNumberExpression } from './numberExpression.ts';
 
 export type PurchasePriceGrouping = 'organization' | 'currency';
 
 type PricedQuantity = { quantity: number; cost: number };
-type PricedPosition = PricedQuantity & { group: string; currency: string; boughtHere: boolean };
-type PurchaseCredit = PricedQuantity & { kind: 'purchase' | 'transfer'; to: string; group: string };
+// A missing conversion rate must not change the number of units left in Cash Flow.
+type Position = PricedQuantity & { pricedQuantity: number; group: string; currency: string; boughtHere: boolean };
+// Amounts in a conversion are in the payment currency, costs in the selected price currency.
+type ConversionPart = { source: 'average' | 'snapshot' | 'missing'; amount: number; cost: number | null };
+type PurchaseCredit = PricedQuantity & {
+  pricedQuantity: number;
+  kind: 'purchase' | 'transfer';
+  to: string;
+  group: string;
+  conversion?: ConversionPart[];
+};
 type Debit = { key: string; removedShare: number };
 
 export type PurchasePriceMovement = {
@@ -19,7 +27,18 @@ export type PurchasePriceMovement = {
   credit?: PurchaseCredit;
 };
 
-type PurchasePriceSource = PricedQuantity & { entry: FlowEntry };
+type Reduction = 'expense' | 'exchange' | 'transfer' | 'fee';
+type PurchasePriceSource = {
+  entry: FlowEntry;
+  quantity: number;
+  pricedQuantity: number;
+  conversion?: ConversionPart[];
+  originalCost: number | null;
+  originalPricedQuantity: number;
+  cost: number | null;
+  remainingShare: number;
+  reductions: Reduction[];
+};
 type MonthlyPurchases = PricedQuantity & { count: number };
 
 export type AssetPurchasePrice = {
@@ -29,10 +48,13 @@ export type AssetPurchasePrice = {
   averagePrice: number | null;
   snapshotRate: number | null;
   averageByMonth?: ReadonlyMap<string, number | null>;
-  positionShares?: ReadonlyMap<string, number>;
+  groupBy?: PurchasePriceGrouping;
 };
 
-type PurchasePriceGroup = { name: string; assets: AssetPurchasePrice[] };
+type PurchasePayment = Pick<FlowEntry, 'month' | 'currency' | 'amount'> & {
+  valuation?: { currency: string; cost: number | null };
+};
+type PurchasePriceGroup = { name: string; assets: AssetPurchasePrice[]; payments: PurchasePayment[] };
 
 export type PurchasePriceSelection = {
   chartCurrency?: string;
@@ -60,34 +82,43 @@ function getSnapshotAssetRate(currency: string, quoteCurrency: string, snapshot?
   return isPositive(rate) ? rate : null;
 }
 
-// The ledger always keeps accounts separate, even when the report combines them.
-function indexBalances(snapshot: ParsedSnapshot, groupBy: PurchasePriceGrouping) {
-  const holdings = new Map<string, { group: string; currency: string; balance: number }>();
-  const names = new Map<string, string>();
-  for (const organization of snapshot.data.organizations) {
-    const account = accountKey(organization.name);
-    if (!account) continue;
-    if (!names.has(account)) names.set(account, organization.name);
-    for (const balance of organization.balances) {
-      const currency = currencyKey(balance.currency);
-      if (!currency) continue;
-      const key = assetKey(account, currency);
-      const group = groupBy === 'currency' ? currency : account;
-      const holding = holdings.get(key) ?? { group, currency, balance: 0 };
-      holding.balance += toNumber(balance.amount);
-      holdings.set(key, holding);
-    }
-  }
-  return { holdings, names };
-}
-
-type BalanceIndex = ReturnType<typeof indexBalances>;
-
 const receivedShare = (entry: FlowEntry) => Math.min(1, entry.toAmount / entry.amount);
 
+// A series of fractional debits can leave a few bits of rounding error on either side
+// of zero. Keep the tolerance well below the journal's smallest unit (0.00000001).
+const coversQuantity = (available: number, needed: number) =>
+  available >= needed || needed - available <= Math.min(1e-10, needed * 1e-8);
+
+function priceExchange(
+  entry: FlowEntry, quote: string, debited: PricedQuantity, snapshot?: ParsedSnapshot
+) {
+  const payment = pricingCurrency(currencyKey(entry.currency));
+  const { amount, toAmount } = entry;
+  // A payment in the quote itself (including USD / USDT) is already exact.
+  if (payment === quote) return { cost: amount, pricedQuantity: toAmount };
+
+  const conversion: ConversionPart[] = [];
+  const covered = coversQuantity(debited.quantity, amount) ? amount : debited.quantity;
+  if (covered > 0) conversion.push({ source: 'average', amount: covered, cost: debited.cost });
+  const remainder = amount - covered;
+  let cost = debited.cost;
+  let pricedQuantity = toAmount;
+  if (remainder > 0) {
+    const fallback = convertHistoricalAmount(remainder, payment, quote, snapshot);
+    if (isPositive(fallback)) {
+      conversion.push({ source: 'snapshot', amount: remainder, cost: fallback });
+      cost += fallback;
+    } else {
+      conversion.push({ source: 'missing', amount: remainder, cost: null });
+      pricedQuantity = toAmount * (covered / amount);
+    }
+  }
+  return { cost, pricedQuantity, conversion };
+}
+
 function applyMovement(
-  entry: FlowEntry, positions: Map<string, PricedPosition>, groupBy: PurchasePriceGrouping,
-  pricingQuote: string | null, snapshot?: ParsedSnapshot
+  entry: FlowEntry, positions: Map<string, Position>, groupBy: PurchasePriceGrouping,
+  pricingQuote: string, snapshot?: ParsedSnapshot
 ): PurchasePriceMovement | undefined {
   const transfer = entry.entryType === 'transfer';
   if (!isPositive(entry.amount) || (!transfer && entry.direction !== 'out')) return;
@@ -102,221 +133,231 @@ function applyMovement(
   const source = positions.get(key);
   let debit: Debit | undefined;
   let quantity = 0;
+  let pricedQuantity = 0;
   let cost = 0;
   if (source) {
-    quantity = Math.min(source.quantity, entry.amount);
+    quantity = coversQuantity(entry.amount, source.quantity) ? source.quantity : entry.amount;
     const removedShare = quantity / source.quantity;
     debit = { key, removedShare };
+    pricedQuantity = source.pricedQuantity === source.quantity ? quantity : source.pricedQuantity * removedShare;
     cost = source.cost * removedShare;
     if (removedShare === 1) positions.delete(key);
     else {
       source.quantity -= quantity;
+      source.pricedQuantity -= pricedQuantity;
       source.cost *= 1 - removedShare;
     }
   }
 
   let credit: PurchaseCredit | undefined;
-  if (transfer) {
-    const purchase = currency !== toCurrency;
+  const purchase = currency !== toCurrency;
+  if (transfer && (purchase || source)) {
+    const to = assetKey(toAccount, toCurrency);
+    const group = groupBy === 'currency' ? toCurrency : toAccount;
     if (purchase) {
-      quantity = entry.toAmount;
-      // When choosing a quote, track units even if the month's exchange rates are missing.
-      cost = pricingQuote === null ? 0 : convertHistoricalAmount(entry.amount, pricingCurrency(currency), pricingQuote, snapshot);
+      const valuation = priceExchange(entry, pricingQuote, { quantity: pricedQuantity, cost }, snapshot);
+      credit = { kind: 'purchase', to, group, quantity: entry.toAmount, ...valuation };
     } else {
-      // A same-currency transfer carries only the priced units that arrive after fees.
-      quantity *= receivedShare(entry);
-      cost *= receivedShare(entry);
+      const share = receivedShare(entry);
+      credit = {
+        kind: 'transfer', to, group,
+        quantity: quantity * share, pricedQuantity: pricedQuantity * share, cost: cost * share
+      };
     }
-    if (isPositive(quantity) && (pricingQuote === null || isPositive(cost))) {
-      const to = assetKey(toAccount, toCurrency);
-      const group = groupBy === 'currency' ? toCurrency : toAccount;
-      credit = { kind: purchase ? 'purchase' : 'transfer', quantity, cost, to, group };
-      const existing = positions.get(to);
-      positions.set(to, {
-        group, currency: toCurrency, boughtHere: purchase || existing?.boughtHere === true,
-        quantity: (existing?.quantity ?? 0) + quantity,
-        cost: (existing?.cost ?? 0) + cost
-      });
-    }
+    const existing = positions.get(to);
+    positions.set(to, {
+      group, currency: toCurrency, boughtHere: purchase || existing?.boughtHere === true,
+      quantity: (existing?.quantity ?? 0) + credit.quantity,
+      pricedQuantity: (existing?.pricedQuantity ?? 0) + credit.pricedQuantity,
+      cost: (existing?.cost ?? 0) + credit.cost
+    });
   }
   if (debit || credit) return { entry, debit, credit };
 }
 
-// Cap each holding separately before combining costs. A surplus at one account
-// must never assign a purchase price to an uncovered balance at another.
-function sumPositions(positions: Map<string, PricedPosition>, balances?: BalanceIndex) {
-  const totals = new Map<string, PricedQuantity & { shares: Map<string, number>; boughtHere: boolean }>();
-  for (const [key, position] of positions) {
-    const balance = balances ? balances.holdings.get(key)?.balance ?? 0 : position.quantity;
-    if (balance <= 0) continue;
-    const quantity = Math.min(position.quantity, balance);
-    const share = quantity / position.quantity;
-    const id = assetKey(position.group, position.currency);
-    const total = totals.get(id) ?? { quantity: 0, cost: 0, shares: new Map<string, number>(), boughtHere: false };
-    total.quantity += quantity;
-    total.cost += quantity === position.quantity ? position.cost : (position.cost / position.quantity) * quantity;
-    total.boughtHere ||= position.boughtHere;
-    total.shares.set(key, share);
-    totals.set(id, total);
+// Debits always operate on individual accounts. Only the currency view needs aggregation.
+function sumByCurrency(positions: Map<string, Position>) {
+  const totals = new Map<string, Position>();
+  for (const position of positions.values()) {
+    const total = totals.get(position.currency);
+    if (!total) {
+      totals.set(position.currency, { ...position });
+      continue;
+    }
+    total.quantity += position.quantity;
+    total.pricedQuantity += position.pricedQuantity;
+    total.cost += position.cost;
   }
   return totals;
 }
 
-function purchaseLedger(
-  snapshots: readonly ParsedSnapshot[], entries: FlowEntry[], quoteCurrency: string | null,
-  groupBy: PurchasePriceGrouping
+function recordCredit(
+  groups: Map<string, PurchasePriceGroup>, entry: FlowEntry, credit: PurchaseCredit,
+  groupBy: PurchasePriceGrouping, pricingQuote: string
 ) {
-  const snapshotsByMonth = new Map(snapshots.map(snapshot => [snapshot.month, snapshot]));
-  const snapshotMonths = [...snapshotsByMonth.keys()].sort();
-  const month = snapshotMonths.at(-1);
-  const latest = month ? snapshotsByMonth.get(month) : undefined;
-  const groups: PurchasePriceGroup[] = [];
-  const movements: PurchasePriceMovement[] = [];
-  if (!latest) return { month, groups, movements };
-
-  const pricingQuote = quoteCurrency === null ? null : pricingCurrency(quoteCurrency);
-  const latestBalances = indexBalances(latest, groupBy);
-  const positions = new Map<string, PricedPosition>();
-  const history = new Map<string, Map<string, number | null>>();
-  const flows = groupFlowsByMonth(sortFlowEntries(entries).reverse());
-  const months = [...new Set([...snapshotMonths, ...flows.keys()])].sort();
-  let totals: ReturnType<typeof sumPositions> = new Map();
-  for (const date of months) {
-    if (date > latest.month) break;
-    const snapshot = snapshotsByMonth.get(date);
-    for (const entry of flows.get(date) ?? []) {
-      const movement = applyMovement(entry, positions, groupBy, pricingQuote, snapshot);
-      if (movement) movements.push(movement);
-    }
-
-    if (!pricingQuote && date !== latest.month) continue;
-    const previousTotals = totals;
-    const balances = date === latest.month ? latestBalances
-      : groupBy === 'currency' && snapshot ? indexBalances(snapshot, groupBy) : undefined;
-    totals = sumPositions(positions, balances);
-    if (!pricingQuote) continue;
-    for (const id of new Set([...previousTotals.keys(), ...totals.keys()])) {
-      const total = totals.get(id);
-      const averageByMonth = history.get(id) ?? new Map<string, number | null>();
-      averageByMonth.set(date, total ? total.cost / total.quantity : null);
-      history.set(id, averageByMonth);
-    }
+  const name = groupBy === 'organization' ? entry.toAccount.trim() : credit.group;
+  let group = groups.get(credit.group);
+  if (!group) {
+    group = { name, assets: [], payments: [] };
+    groups.set(credit.group, group);
+  } else {
+    group.name = name;
   }
+  if (credit.kind !== 'purchase') return;
 
-  const groupedBalances = new Map<string, Map<string, number>>();
-  for (const { group, currency, balance } of latestBalances.holdings.values()) {
-    if (balance <= 0) continue;
-    const holdings = groupedBalances.get(group) ?? new Map<string, number>();
-    holdings.set(currency, (holdings.get(currency) ?? 0) + balance);
-    groupedBalances.set(group, holdings);
-  }
-  for (const [group, holdings] of groupedBalances) {
-    const assets: AssetPurchasePrice[] = [];
-    let visible = false;
-    for (const [currency, balance] of holdings) {
-      const id = assetKey(group, currency);
-      const total = totals.get(id);
-      if (total && (groupBy !== 'organization' || total.boughtHere)) visible = true;
-      assets.push({
-        currency, balance,
-        pricedQuantity: total?.quantity ?? 0,
-        averagePrice: quoteCurrency && total ? total.cost / total.quantity : null,
-        snapshotRate: quoteCurrency ? getSnapshotAssetRate(currency, quoteCurrency, latest) : null,
-        averageByMonth: history.get(id),
-        ...(total ? { positionShares: total.shares } : {})
-      });
-    }
-    if (visible) groups.push({
-      name: groupBy === 'organization' ? latestBalances.names.get(group)! : group,
-      assets: assets.sort((left, right) => left.currency.localeCompare(right.currency))
-    });
-  }
-  groups.sort((left, right) => left.name.localeCompare(right.name));
-  return { month, groups, movements };
+  // Auto compares gross payments, including spent purchases, at their full cost only.
+  group.payments.push({
+    month: entry.month, currency: entry.currency, amount: entry.amount,
+    valuation: { currency: pricingQuote, cost: credit.pricedQuantity === credit.quantity ? credit.cost : null }
+  });
 }
 
 export function calculatePurchasePriceGroups(
   snapshots: readonly ParsedSnapshot[], entries: FlowEntry[], quoteCurrency: string,
   groupBy: PurchasePriceGrouping
 ) {
-  return purchaseLedger(snapshots, entries, quoteCurrency, groupBy);
-}
+  const snapshotsByMonth = new Map(snapshots.map(snapshot => [snapshot.month, snapshot]));
+  const latest = snapshots.reduce<ParsedSnapshot | undefined>(
+    (last, snapshot) => !last || snapshot.month > last.month ? snapshot : last, undefined
+  );
+  const movements: PurchasePriceMovement[] = [];
+  const pricingQuote = pricingCurrency(currencyKey(quoteCurrency));
+  const groupsByKey = new Map<string, PurchasePriceGroup>();
+  const positions = new Map<string, Position>();
+  const history = new Map<string, Map<string, number | null>>();
+  const flows = groupFlowsByMonth(sortFlowEntries(entries).reverse());
+  let month: string | undefined;
+  let totals = positions;
+  for (const [date, rows] of flows) {
+    month = date;
+    const activeIds = new Set(totals.keys());
+    const snapshot = snapshotsByMonth.get(date);
+    for (const entry of rows) {
+      const movement = applyMovement(entry, positions, groupBy, pricingQuote, snapshot);
+      if (!movement) continue;
+      movements.push(movement);
+      if (movement.credit) recordCredit(groupsByKey, entry, movement.credit, groupBy, pricingQuote);
+    }
 
-export function calculatePurchasePrices(snapshots: readonly ParsedSnapshot[], entries: FlowEntry[], quoteCurrency = 'USD') {
-  const { month, groups: organizations, movements } = calculatePurchasePriceGroups(snapshots, entries, quoteCurrency, 'organization');
-  return { month, organizations, movements };
+    totals = groupBy === 'currency' ? sumByCurrency(positions) : positions;
+    // Record a gap when a position closes, even if it is bought again later.
+    for (const id of totals.keys()) activeIds.add(id);
+    for (const id of activeIds) {
+      const total = totals.get(id);
+      const averageByMonth = history.get(id) ?? new Map<string, number | null>();
+      averageByMonth.set(date, total?.pricedQuantity ? total.cost / total.pricedQuantity : null);
+      history.set(id, averageByMonth);
+    }
+  }
+
+  const visible = new Set<PurchasePriceGroup>();
+  for (const [id, { group, currency, quantity, pricedQuantity, cost, boughtHere }] of totals) {
+    const reportGroup = groupsByKey.get(group)!;
+    if (groupBy === 'currency' || boughtHere) visible.add(reportGroup);
+    reportGroup.assets.push({
+      currency, balance: quantity, pricedQuantity, groupBy,
+      averagePrice: pricedQuantity ? cost / pricedQuantity : null,
+      snapshotRate: getSnapshotAssetRate(currency, quoteCurrency, latest),
+      averageByMonth: history.get(id)
+    });
+  }
+  const groups = [...visible].sort((left, right) => left.name.localeCompare(right.name));
+  for (const group of groups) group.assets.sort((left, right) => left.currency.localeCompare(right.currency));
+  return { month, groups, movements };
 }
 
 export function buildPurchasePriceBreakdown(group: string, asset: AssetPurchasePrice, movements: readonly PurchasePriceMovement[]) {
   const purchases: PurchasePriceSource[] = [];
   const transfers: PurchasePriceSource[] = [];
-  if (asset.pricedQuantity <= 0) return { purchases, transfers };
 
-  // Trace all destinations together so a split purchase appears just once.
-  const shares = new Map(asset.positionShares ?? [[assetKey(accountKey(group), asset.currency), 1]]);
+  // Trace the share of each account that ends up in the selection, merging split transfers.
+  type Trace = { share: number; reductions: Reduction[] };
+  const traces = new Map<string, Trace>();
+  const selected = assetKey(accountKey(group), asset.currency);
+  const trace = (key: string): Trace => traces.get(key) ?? (
+    asset.groupBy === 'currency' || key === selected
+      ? { share: 1, reductions: [] }
+      : { share: 0, reductions: ['transfer'] }
+  );
   for (let index = movements.length - 1; index >= 0; index--) {
     const { entry, debit, credit } = movements[index];
-    const received = credit ? shares.get(credit.to) ?? 0 : 0;
-    if (credit && received > 0) {
-      const row = { entry, quantity: credit.quantity * received, cost: credit.cost * received };
+    const destination = credit && currencyKey(entry.toCurrency) === asset.currency ? trace(credit.to) : undefined;
+    if (credit && destination && destination.share > 0) {
+      const { share, reductions } = destination;
+      const row = {
+        entry, quantity: credit.quantity * share, pricedQuantity: credit.pricedQuantity * share,
+        remainingShare: share, reductions,
+        conversion: credit.conversion, originalPricedQuantity: credit.pricedQuantity,
+        originalCost: credit.pricedQuantity ? credit.cost : null,
+        cost: credit.pricedQuantity ? credit.cost * share : null
+      };
       if (credit.kind === 'purchase') purchases.push(row);
       else transfers.push(row);
     }
-    if (debit) {
-      const { key, removedShare } = debit;
-      const retained = (shares.get(key) ?? 0) * (1 - removedShare);
-      const carried = credit?.kind === 'transfer' ? received * receivedShare(entry) * removedShare : 0;
-      if (retained + carried > 0) shares.set(key, retained + carried);
-      else shares.delete(key);
+    if (!debit || currencyKey(entry.currency) !== asset.currency) continue;
+    const { key, removedShare } = debit;
+    const source = trace(key);
+    const reductions = new Set<Reduction>(removedShare < 1 ? source.reductions : []);
+    let share = source.share * (1 - removedShare);
+    if (credit?.kind === 'transfer' && destination) {
+      const received = receivedShare(entry);
+      share += destination.share * received * removedShare;
+      for (const reason of destination.reductions) reductions.add(reason);
+      if (received < 1 && destination.share > 0) reductions.add('fee');
+    } else {
+      reductions.add(entry.entryType === 'transfer' ? 'exchange' : 'expense');
     }
+    traces.set(key, { share, reductions: [...reductions] });
   }
 
   return { purchases, transfers };
 }
 
-type PurchasePayment = Pick<FlowEntry, 'month' | 'currency' | 'amount'>;
+type SkippedPurchases = {
+  month: string;
+  from: string;
+  to: string;
+  count: number;
+  missingRates: string[] | null; // No snapshot for this month when null.
+};
 type AutomaticPriceCurrency = {
   currency: string;
   reason: 'empty' | 'single' | 'volume' | 'missing';
   skipped: number;
+  skippedGroups: SkippedPurchases[];
 };
-
-/** Discover groups and their payments without letting a missing rate in the previous quote hide them. */
-export function getPurchasePriceOptions(
-  snapshots: readonly ParsedSnapshot[], entries: FlowEntry[], groupBy: PurchasePriceGrouping
-) {
-  const { groups, movements } = purchaseLedger(snapshots, entries, null, groupBy);
-  const byGroup = new Map<string, PurchasePayment[]>();
-  for (const { entry, credit } of movements) {
-    if (credit?.kind !== 'purchase') continue;
-    const payments = byGroup.get(credit.group) ?? [];
-    payments.push({ month: entry.month, currency: entry.currency, amount: entry.amount });
-    byGroup.set(credit.group, payments);
-  }
-
-  return groups.map(({ name }) => {
-    const group = groupBy === 'organization' ? accountKey(name) : name;
-    return { name, payments: byGroup.get(group) ?? [] };
-  });
-}
 
 export function automaticPriceCurrency(
   payments: readonly PurchasePayment[], snapshots: readonly ParsedSnapshot[], baseCurrency = 'USD'
 ): AutomaticPriceCurrency {
   const base = pricingCurrency(currencyKey(baseCurrency) || 'USD');
   const currencies = new Set(payments.map(({ currency }) => pricingCurrency(currencyKey(currency))));
-  if (!currencies.size) return { currency: base, reason: 'empty', skipped: 0 };
+  if (!currencies.size) return { currency: base, reason: 'empty', skipped: 0, skippedGroups: [] };
   // A single payment currency needs no conversion, even when there is no rate for that month.
-  if (currencies.size === 1) return { currency: [...currencies][0], reason: 'single', skipped: 0 };
+  if (currencies.size === 1) return { currency: [...currencies][0], reason: 'single', skipped: 0, skippedGroups: [] };
 
   const byMonth = new Map(snapshots.map(snapshot => [snapshot.month, snapshot]));
   const totals = new Map<string, number>();
+  const gaps = new Map<string, SkippedPurchases>();
   let skipped = 0;
   for (const payment of payments) {
     const currency = pricingCurrency(currencyKey(payment.currency));
-    const amount = convertHistoricalAmount(payment.amount, currency, base, byMonth.get(payment.month));
-    if (isPositive(amount)) totals.set(currency, (totals.get(currency) ?? 0) + amount);
-    else skipped++;
+    const snapshot = byMonth.get(payment.month);
+    const amount = payment.valuation?.currency === base
+      ? payment.valuation.cost
+      : convertHistoricalAmount(payment.amount, currency, base, snapshot);
+    if (amount !== null && isPositive(amount)) {
+      totals.set(currency, (totals.get(currency) ?? 0) + amount);
+      continue;
+    }
+    skipped++;
+    const key = `${payment.month}/${currency}`;
+    const gap = gaps.get(key);
+    if (gap) gap.count++;
+    else gaps.set(key, {
+      month: payment.month, from: currency, to: base, count: 1,
+      missingRates: snapshot ? missingHistoricalRates(currency, base, snapshot) : null
+    });
   }
   let currency = base;
   let largest = 0;
@@ -326,18 +367,19 @@ export function automaticPriceCurrency(
       largest = total;
     }
   }
-  return { currency, reason: totals.size ? 'volume' : 'missing', skipped };
+  const skippedGroups = [...gaps.values()].sort((a, b) => b.month.localeCompare(a.month) || a.from.localeCompare(b.from));
+  return { currency, reason: totals.size ? 'volume' : 'missing', skipped, skippedGroups };
 }
 
 export function getMonthlyPurchases(group: string, currency: string, movements: readonly PurchasePriceMovement[]) {
   const months = new Map<string, MonthlyPurchases>();
   const organizationKey = assetKey(accountKey(group), currency);
   for (const { entry, credit } of movements) {
-    if (credit?.kind !== 'purchase' || currencyKey(entry.toCurrency) !== currency) continue;
+    if (credit?.kind !== 'purchase' || !credit.pricedQuantity || currencyKey(entry.toCurrency) !== currency) continue;
     if (credit.group !== group && credit.to !== organizationKey) continue;
     const current = months.get(entry.month) ?? { count: 0, quantity: 0, cost: 0 };
     current.count++;
-    current.quantity += credit.quantity;
+    current.quantity += credit.pricedQuantity;
     current.cost += credit.cost;
     months.set(entry.month, current);
   }

@@ -3,7 +3,7 @@ import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripV
 import { Link, useNavigate } from 'react-router-dom';
 import { API_URL, getCurrencyColor } from '../types';
 import type { CashFlowSettings, ConfiguredOrganization, Snapshot } from '../types';
-import { flowSourceRows, serializeFlowSources, type FlowSourceRow } from '../lib/cashFlowSettings';
+import { aliasRows, serializeAliasRows, flowSourceRows, serializeFlowSources, type AliasRow, type FlowSourceRow } from '../lib/cashFlowSettings';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
 import { normalizeOrganizations, mcpAliasErrors } from '../lib/organizationSettings';
@@ -37,14 +37,14 @@ type ArchiveImpact = {
 
 type DuplicateValues = ReturnType<typeof findDuplicateValues>;
 
-const listGridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' };
+const listGridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '16px' };
 const SETTINGS_ROW_HEIGHT = 36;
 const SETTINGS_ROW_GAP = 6;
 const SETTINGS_LIST_VISIBLE_ROWS = 5;
 const ORGANIZATION_LIST_VISIBLE_ROWS = 6;
-const settingsListHeight = (visibleRows: number) => visibleRows * SETTINGS_ROW_HEIGHT + (visibleRows - 1) * SETTINGS_ROW_GAP;
-const listBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: `${SETTINGS_ROW_GAP}px`, maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto' as const, paddingRight: '4px' };
-const organizationListBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: `${SETTINGS_ROW_GAP}px`, maxHeight: `var(--settings-organization-list-height, ${settingsListHeight(ORGANIZATION_LIST_VISIBLE_ROWS)}px)`, overflowY: 'auto' as const, paddingRight: '4px', scrollBehavior: 'smooth' as const };
+const settingsListHeight = (rows: number) => `calc(${rows} * var(--settings-row-height, ${SETTINGS_ROW_HEIGHT}px) + ${(rows - 1) * SETTINGS_ROW_GAP}px)`;
+const listBodyStyle = { display: 'flex', flexDirection: 'column' as const, gap: SETTINGS_ROW_GAP, maxHeight: settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS), overflowY: 'auto' as const, paddingRight: '4px' };
+const organizationListBodyStyle = { ...listBodyStyle, maxHeight: settingsListHeight(ORGANIZATION_LIST_VISIBLE_ROWS) };
 const compactButtonStyle = { padding: '6px 12px', fontSize: '13px' };
 const iconButtonStyle = { padding: '8px' };
 const inputRowStyle = { height: '36px' };
@@ -190,7 +190,9 @@ const CurrencyField = ({ allowNone, currencies, description, label, onChange, ro
 export default function Settings() {
   const { settings: storedSettings, loading } = useSettings();
   const savedSettings = useMemo(() => ({
-    ...storedSettings, sourceRows: flowSourceRows(storedSettings.cashFlow)
+    ...storedSettings,
+    sourceRows: flowSourceRows(storedSettings.cashFlow),
+    categoryRows: aliasRows(storedSettings.cashFlow?.categories, storedSettings.cashFlow?.mcpCategoryAliases)
   }), [storedSettings]);
   const [draftSettings, setDraftSettings] = useState<typeof savedSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -218,10 +220,11 @@ export default function Settings() {
   const duplicateOrganizations = useMemo(() => findDuplicateValues(settings.organizations.map(organization => organization.name)), [settings.organizations]);
   const aliasErrors = useMemo(() => mcpAliasErrors(settings.organizations, 'organization'), [settings.organizations]);
   const sourceAliasErrors = useMemo(() => mcpAliasErrors(settings.sourceRows, 'counterparty'), [settings.sourceRows]);
+  const categoryAliasErrors = useMemo(() => mcpAliasErrors(settings.categoryRows, 'category'), [settings.categoryRows]);
   const duplicateCurrencies = useMemo(() => findDuplicateValues(settings.currencies), [settings.currencies]);
   const duplicateTags = useMemo(() => findDuplicateValues(settings.tags || []), [settings.tags]);
   const duplicateFlowSources = useMemo(() => findDuplicateValues(settings.sourceRows.map(row => row.name)), [settings.sourceRows]);
-  const duplicateFlowCategories = useMemo(() => findDuplicateValues(settings.cashFlow?.categories || []), [settings.cashFlow?.categories]);
+  const duplicateFlowCategories = useMemo(() => findDuplicateValues(settings.categoryRows.map(row => row.name)), [settings.categoryRows]);
   const activeOrganizations = useMemo(() => (
     settings.organizations.map((organization, index) => ({ organization, index })).filter(({ organization }) => !organization.archivedAt)
   ), [settings.organizations]);
@@ -237,7 +240,7 @@ export default function Settings() {
     const container = scrollBodyRefs.current[list];
     if (!container || container.scrollTop + container.clientHeight >= container.scrollHeight - 1) return;
     container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
-  }, [settings.cashFlow?.categories.length, settings.sourceRows.length, settings.currencies.length, settings.organizations.length, settings.tags?.length]);
+  }, [settings.categoryRows.length, settings.sourceRows.length, settings.currencies.length, settings.organizations.length, settings.tags?.length]);
 
   const { pendingNavigation, cancelLeave } = useUnsavedNavigation({
     isDirty,
@@ -253,6 +256,9 @@ export default function Settings() {
       })),
       ...Array.from(sourceAliasErrors, ([index, message]) => ({
         section: 'Cash Flow MCP alias', value: settings.sourceRows[index].mcpAlias.trim(), message
+      })),
+      ...Array.from(categoryAliasErrors, ([index, message]) => ({
+        section: 'Category MCP alias', value: settings.categoryRows[index].mcpAlias.trim(), message
       })),
       ...duplicateIssues(duplicateCurrencies, 'Currency', 'This currency is listed more than once.'),
       ...duplicateIssues(duplicateTags, 'Balance tag', 'This balance tag is listed more than once.'),
@@ -283,7 +289,8 @@ export default function Settings() {
     const normalizedCurrencies = settings.currencies.map(normalizeCurrencyCode);
     const baseCurrency = normalizeCurrencyCode(settings.baseCurrency || 'RUB');
     const secondaryCurrency = normalizeCurrencyCode(settings.secondaryCurrency || '');
-    const { sourceRows, ...appSettings } = settings;
+    const { sourceRows, categoryRows, ...appSettings } = settings;
+    const categorySettings = serializeAliasRows(categoryRows);
     const normalizedSettings = {
       ...appSettings,
       currencies: normalizedCurrencies,
@@ -302,7 +309,8 @@ export default function Settings() {
       cashFlow: {
         enabled: settings.cashFlow?.enabled ?? false,
         ...serializeFlowSources(sourceRows),
-        categories: (settings.cashFlow?.categories || []).map(category => category.trim()).filter(Boolean)
+        categories: categorySettings.names,
+        mcpCategoryAliases: categorySettings.aliases
       }
     };
     setSaving(true);
@@ -492,8 +500,11 @@ export default function Settings() {
     setSettings({ ...settings, cashFlow: { ...DEFAULT_CASH_FLOW, ...settings.cashFlow, ...patch } });
   };
 
-  const updateFlowCategory = (index: number, value: string) => {
-    updateCashFlow({ categories: replaceAt(settings.cashFlow?.categories || [], index, value) });
+  const updateFlowCategory = (index: number, patch: Partial<AliasRow>) => {
+    setSettings(current => ({
+      ...current,
+      categoryRows: replaceAt(current.categoryRows, index, { ...current.categoryRows[index], ...patch })
+    }));
   };
 
   const updateFlowSource = (index: number, patch: Partial<FlowSourceRow>) => {
@@ -508,16 +519,36 @@ export default function Settings() {
     if (list === 'sources') {
       setSettings({ ...settings, sourceRows: [...settings.sourceRows, { name: '', mcpAlias: '', taxRate: 0 }] });
     } else {
-      updateCashFlow({ categories: [...(settings.cashFlow?.categories || []), ''] });
+      setSettings({ ...settings, categoryRows: [...settings.categoryRows, { name: '', mcpAlias: '' }] });
     }
   };
 
   const removeFlowCategory = (index: number) => {
-    updateCashFlow({ categories: removeAt(settings.cashFlow?.categories || [], index) });
+    setSettings({ ...settings, categoryRows: removeAt(settings.categoryRows, index) });
   };
 
   const removeFlowSource = (index: number) => {
     setSettings({ ...settings, sourceRows: removeAt(settings.sourceRows, index) });
+  };
+
+  const renderAliasInput = (kind: 'source' | 'category', index: number) => {
+    const isSource = kind === 'source';
+    const row = (isSource ? settings.sourceRows : settings.categoryRows)[index];
+    const error = (isSource ? sourceAliasErrors : categoryAliasErrors).get(index);
+    const update = isSource ? updateFlowSource : updateFlowCategory;
+    return (
+      <input
+        id={`settings-cash-flow-${kind}-${index}-alias`}
+        className={`input cash-flow-${kind}-alias`}
+        aria-label={`Anonymized MCP name for ${row.name || `${kind} ${index + 1}`}`}
+        value={row.mcpAlias} disabled={!settings.cashFlow?.enabled}
+        onChange={event => update(index, { mcpAlias: event.target.value })}
+        placeholder="Anonymized name"
+        aria-invalid={!!error}
+        title={error || 'Leave blank to generate an MCP alias per connection.'}
+        style={error ? { borderColor: 'var(--danger)' } : undefined}
+      />
+    );
   };
 
   const renderListSection = (title: string, list: SettingsListKey, placeholder?: string) => (
@@ -661,7 +692,7 @@ export default function Settings() {
               <>
                 Drag organizations to reorder them. Choose a chart color or use Auto. Country is optional and uses a three-letter ISO code such as DEU or USA.
                 {'\n\n'}
-                Set <code>anonymize_account_names</code> to <code>true</code> under <code>mcp</code> in your Finn config and reconnect. Finn hides comments and replaces account and counterparty names. Leave an anonymized name blank to generate one per connection. Amounts, tags and categories stay visible.
+                Set <code>anonymize_account_names</code> to <code>true</code> under <code>mcp</code> in your Finn config and reconnect. Finn hides comments and replaces accounts, counterparties and categories with aliases. Leave an alias blank to generate one per connection. Tags, amounts and currencies stay visible.
               </>
             }
             ariaLabel="Organization settings explanation"
@@ -724,6 +755,7 @@ export default function Settings() {
                 <input
                   id={`settings-organization-${index}-name`}
                   name={`settings-organization-${index}-name`}
+                  aria-label={`Organization ${index + 1} name`}
                   className="input"
                   value={organization.name}
                   placeholder="Organization name"
@@ -755,9 +787,9 @@ export default function Settings() {
           <summary style={{ cursor: 'pointer', color: 'var(--text-secondary)', fontSize: '12px', fontWeight: 600, userSelect: 'none' }}>
             Archived organizations ({archivedOrganizations.length})
           </summary>
-          <div id="settings-archived-organizations-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px', maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px`, overflowY: 'auto', paddingRight: '4px' }}>
+          <div id="settings-archived-organizations-scroll" style={listBodyStyle}>
             {archivedOrganizations.map(({ organization, index }) => (
-              <div key={index} className="flex items-center gap-2 settings-archived-organization" style={{ minHeight: '36px', padding: '5px 8px 5px 12px', borderRadius: '8px', background: 'rgba(var(--surface-rgb), 0.38)', border: '1px solid var(--glass-border)' }}>
+              <div key={index} className="settings-archived-organization" style={{ padding: '5px 8px 5px 12px', borderRadius: '8px', background: 'rgba(var(--surface-rgb), 0.38)', border: '1px solid var(--glass-border)' }}>
                 <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontSize: '13px' }}>{organization.name}</span>
                 {renderOrganizationAlias(organization, index)}
                 <span style={{ color: 'var(--text-secondary)', fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em' }}>{organization.country || '—'}</span>
@@ -890,36 +922,26 @@ export default function Settings() {
                   <Plus size={14} /> Add
                 </button>
               </div>
-              <div className="cash-flow-source-setting-labels" aria-hidden="true">
+              <div className="settings-column-labels cash-flow-source-setting-labels" aria-hidden="true">
                 <span>Name</span>
                 <span>MCP alias</span>
                 <span>Default tax</span>
               </div>
-              <div id="settings-sources-scroll" ref={element => { scrollBodyRefs.current.sources = element; }} className="cash-flow-settings-list" style={{ maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px` }}>
-                {settings.sourceRows.map(({ name: source, mcpAlias, taxRate }, index) => {
+              <div id="settings-sources-scroll" ref={element => { scrollBodyRefs.current.sources = element; }} className="cash-flow-settings-list" style={listBodyStyle}>
+                {settings.sourceRows.map(({ name: source, taxRate }, index) => {
                   const isDuplicate = duplicateFlowSources.names.has(normalizeListValue(source));
-                  const aliasError = sourceAliasErrors.get(index);
                   return (
                     <div key={index} className="cash-flow-source-setting-row">
                       <input
                         id={`settings-cash-flow-source-${index}`}
                         name={`settings-cash-flow-source-${index}`}
+                        aria-label={`Source or recipient ${index + 1} name`}
                         className="input" value={source} disabled={!settings.cashFlow?.enabled}
                         onChange={event => updateFlowSource(index, { name: event.target.value })}
                         placeholder="e.g. Employer or landlord"
                         style={isDuplicate ? { borderColor: 'var(--danger)' } : undefined}
                       />
-                      <input
-                        id={`settings-cash-flow-source-${index}-alias`}
-                        className="input cash-flow-source-alias"
-                        aria-label={`Anonymized MCP name for ${source || `source ${index + 1}`}`}
-                        value={mcpAlias} disabled={!settings.cashFlow?.enabled}
-                        onChange={event => updateFlowSource(index, { mcpAlias: event.target.value })}
-                        placeholder="Anonymized name"
-                        aria-invalid={!!aliasError}
-                        title={aliasError || 'Leave blank to generate an MCP alias per connection.'}
-                        style={aliasError ? { borderColor: 'var(--danger)' } : undefined}
-                      />
+                      {renderAliasInput('source', index)}
                       <div className="cash-flow-tax-rate-setting">
                         <input
                           id={`settings-cash-flow-source-${index}-tax-rate`}
@@ -955,33 +977,36 @@ export default function Settings() {
                   <Plus size={14} /> Add
                 </button>
               </div>
-              <div className="cash-flow-category-setting-labels" aria-hidden="true">
+              <div className="settings-column-labels cash-flow-category-setting-labels" aria-hidden="true">
                 <span>Name</span>
+                <span>MCP alias</span>
               </div>
-              <div id="settings-categories-scroll" ref={element => { scrollBodyRefs.current.categories = element; }} className="cash-flow-settings-list" style={{ maxHeight: `${settingsListHeight(SETTINGS_LIST_VISIBLE_ROWS)}px` }}>
-                {(settings.cashFlow?.categories || []).map((category, index) => {
+              <div id="settings-categories-scroll" ref={element => { scrollBodyRefs.current.categories = element; }} className="cash-flow-settings-list" style={listBodyStyle}>
+                {settings.categoryRows.map(({ name: category }, index) => {
                   const isDuplicate = duplicateFlowCategories.names.has(normalizeListValue(category));
                   return (
                     <div key={index} className="cash-flow-simple-setting-row">
                       <input
                         id={`settings-cash-flow-category-${index}`}
                         name={`settings-cash-flow-category-${index}`}
+                        aria-label={`Category ${index + 1} name`}
                         className="input" value={category} disabled={!settings.cashFlow?.enabled}
-                        onChange={event => updateFlowCategory(index, event.target.value)}
+                        onChange={event => updateFlowCategory(index, { name: event.target.value })}
                         placeholder="e.g. Debt repayment"
                         style={isDuplicate ? { borderColor: 'var(--danger)' } : undefined}
                       />
+                      {renderAliasInput('category', index)}
                       <button className="btn btn-danger" style={iconButtonStyle} onClick={() => removeFlowCategory(index)} disabled={!settings.cashFlow?.enabled} title="Remove category">
                         <Trash2 size={15} />
                       </button>
                     </div>
                   );
                 })}
-                {(settings.cashFlow?.categories || []).length === 0 && (
+                {settings.categoryRows.length === 0 && (
                   <div className="cash-flow-settings-empty">No categories configured yet.</div>
                 )}
               </div>
-              <ScrollForMore scrollContainerId="settings-categories-scroll" total={(settings.cashFlow?.categories || []).length} visible={SETTINGS_LIST_VISIBLE_ROWS} />
+              <ScrollForMore scrollContainerId="settings-categories-scroll" total={settings.categoryRows.length} visible={SETTINGS_LIST_VISIBLE_ROWS} />
             </section>
           </div>
       </SettingsPanel>

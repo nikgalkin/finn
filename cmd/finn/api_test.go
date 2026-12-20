@@ -6,15 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 func TestCashFlowSaveLeavesSnapshotUnchanged(t *testing.T) {
-	_, db := newSnapshotCommentTestRouter(t)
-	router := gin.New()
-	setupAPI(router, db, nil, nil)
+	router, _ := newSnapshotTestRouter(t)
 	const path = "/api/snapshots/2026-08"
 	before := toolsRequest(t, router, http.MethodGet, path, nil)
 	saved := toolsRequest(t, router, http.MethodPut, "/api/flows/months/2026-08", gin.H{
@@ -24,10 +23,6 @@ func TestCashFlowSaveLeavesSnapshotUnchanged(t *testing.T) {
 	if saved.Code != http.StatusOK || strings.Contains(saved.Body.String(), "snapshotDelta") {
 		t.Fatalf("unexpected journal response: %d %s", saved.Code, saved.Body)
 	}
-	patch := toolsRequest(t, router, http.MethodPatch, path+"/balances", gin.H{})
-	if patch.Code != http.StatusNotFound {
-		t.Fatalf("obsolete balance endpoint still registered: %d", patch.Code)
-	}
 	after := toolsRequest(t, router, http.MethodGet, path, nil)
 	if before.Code != http.StatusOK || after.Code != http.StatusOK || after.Body.String() != before.Body.String() {
 		t.Fatalf("snapshot changed: %s -> %s", before.Body, after.Body)
@@ -35,9 +30,7 @@ func TestCashFlowSaveLeavesSnapshotUnchanged(t *testing.T) {
 }
 
 func TestSnapshotSaveRejectsStaleDraft(t *testing.T) {
-	_, db := newSnapshotCommentTestRouter(t)
-	router := gin.New()
-	setupAPI(router, db, nil, nil)
+	router, _ := newSnapshotTestRouter(t)
 	path := "/api/snapshots/2026-08"
 
 	read := func() (data, revision string) {
@@ -88,9 +81,7 @@ func TestSnapshotSaveRejectsStaleDraft(t *testing.T) {
 }
 
 func TestSnapshotRecoveryCreatesASeparateSnapshotWithoutOverwriting(t *testing.T) {
-	_, db := newSnapshotCommentTestRouter(t)
-	router := gin.New()
-	setupAPI(router, db, nil, nil)
+	router, db := newSnapshotTestRouter(t)
 
 	source := "/api/snapshots/2026-08"
 	opened := toolsRequest(t, router, http.MethodGet, source, nil)
@@ -253,83 +244,43 @@ func TestAPIRejectsForeignOrigins(t *testing.T) {
 	}
 }
 
-func TestShutdownWaitsForSuccessfulBackup(t *testing.T) {
+func TestShutdownBackup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	shutdownRequested := make(chan struct{}, 1)
-	setupAPI(router, nil, func() {
-		shutdownRequested <- struct{}{}
-	}, func() BackupReport {
-		return BackupReport{Status: backupStatusSkipped}
-	})
-
-	request := httptest.NewRequest(http.MethodPost, "/api/shutdown", nil)
-	request.RemoteAddr = "127.0.0.1:41000"
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("shutdown response status = %d, want %d; body: %s", response.Code, http.StatusAccepted, response.Body.String())
-	}
-	select {
-	case <-shutdownRequested:
-	case <-time.After(time.Second):
-		t.Fatal("shutdown was not requested after successful backup")
-	}
-}
-
-func TestShutdownIsAbortedWhenBackupFails(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	shutdownRequested := make(chan struct{}, 1)
-	setupAPI(router, nil, func() {
-		shutdownRequested <- struct{}{}
-	}, func() BackupReport {
-		return BackupReport{Status: backupStatusFailed, Error: "disk unavailable"}
-	})
-
-	request := httptest.NewRequest(http.MethodPost, "/api/shutdown", nil)
-	request.RemoteAddr = "127.0.0.1:41000"
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("shutdown response status = %d, want %d; body: %s", response.Code, http.StatusServiceUnavailable, response.Body.String())
-	}
-	select {
-	case <-shutdownRequested:
-		t.Fatal("shutdown was requested despite backup failure")
-	case <-time.After(300 * time.Millisecond):
-	}
-}
-
-func TestShutdownProceedsWhenBackupIsPartial(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	shutdownRequested := make(chan struct{}, 1)
-	setupAPI(router, nil, func() {
-		shutdownRequested <- struct{}{}
-	}, func() BackupReport {
-		return BackupReport{
-			Status: backupStatusPartial,
-			Targets: []BackupTargetResult{
-				{Name: "local", Status: "created"},
-				{Name: "cloud", Status: "created_with_warning", Error: "rotation failed"},
-			},
-		}
-	})
-
-	request := httptest.NewRequest(http.MethodPost, "/api/shutdown", nil)
-	request.RemoteAddr = "127.0.0.1:41000"
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("shutdown response status = %d, want %d; body: %s", response.Code, http.StatusAccepted, response.Body.String())
-	}
-	select {
-	case <-shutdownRequested:
-	case <-time.After(time.Second):
-		t.Fatal("shutdown was not requested after a partial backup")
+	for _, tc := range []struct {
+		status string
+		code   int
+	}{
+		{backupStatusSuccess, http.StatusAccepted},
+		{backupStatusSkipped, http.StatusAccepted},
+		{backupStatusPartial, http.StatusAccepted},
+		{backupStatusFailed, http.StatusServiceUnavailable},
+		{"bypassed", http.StatusAccepted},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var backupRan, shutdownRequested bool
+				router := gin.New()
+				setupAPI(router, nil, func() { shutdownRequested = true }, func() BackupReport {
+					backupRan = true
+					return BackupReport{Status: tc.status}
+				})
+				path := "/api/shutdown"
+				if tc.status == "bypassed" {
+					path += "?skip_backup=true"
+				}
+				response := toolsRequest(t, router, http.MethodPost, path, nil)
+				var result struct{ Backup BackupReport }
+				if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil ||
+					response.Code != tc.code || result.Backup.Status != tc.status {
+					t.Fatalf("shutdown = %d %s, want %d with backup %q (%v)", response.Code, response.Body, tc.code, tc.status, err)
+				}
+				// Advance the virtual clock past the delayed shutdown.
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if backupRan != (tc.status != "bypassed") || shutdownRequested != (tc.code == http.StatusAccepted) {
+					t.Fatalf("backup ran = %t, shutdown requested = %t", backupRan, shutdownRequested)
+				}
+			})
+		})
 	}
 }

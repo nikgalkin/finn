@@ -1,20 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readVisualPreferences, type PreferenceStorage } from '../src/lib/visualPreferences.ts';
-
-class MemoryStorage implements PreferenceStorage {
-  private values = new Map<string, string>();
-
-  getItem(key: string) { return this.values.get(key) ?? null; }
-
-  setItem(key: string, value: string) { this.values.set(key, value); }
-}
-
-class BlockedStorage implements PreferenceStorage {
-  getItem(): string | null { throw new Error('storage is blocked'); }
-
-  setItem(): void { throw new Error('storage is blocked'); }
-}
+import { BlockedStorage, MemoryStorage } from './storage.mts';
+import { readVisualPreferences } from '../src/lib/visualPreferences.ts';
 
 const defaults = {
   loader: 'bmo',
@@ -35,11 +22,9 @@ test('reads stored choices and keeps the gradient on unless it was turned off', 
   storage.setItem('finn:logo-choice', 'face');
 
   assert.deepEqual(readVisualPreferences(storage), {
+    ...defaults,
     loader: 'marceline',
     logo: 'face',
-    logoGradient: true,
-    netWorthCard: 'split',
-    netWorthStrip: 'allocation',
   });
 
   storage.setItem('finn:logo-gradient', 'false');
@@ -48,8 +33,8 @@ test('reads stored choices and keeps the gradient on unless it was turned off', 
 
 test('reads the net worth card choice and ignores unknown layouts', () => {
   const storage = new MemoryStorage();
-  storage.setItem('finn:net-worth-card', 'split');
-  assert.equal(readVisualPreferences(storage).netWorthCard, 'split');
+  storage.setItem('finn:net-worth-card', 'classic');
+  assert.equal(readVisualPreferences(storage).netWorthCard, 'classic');
 
   storage.setItem('finn:net-worth-card', 'stacked');
   assert.equal(readVisualPreferences(storage).netWorthCard, 'split');

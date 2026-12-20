@@ -8,9 +8,7 @@ import (
 )
 
 func TestInitDBOpensAFileDatabaseInWALMode(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := useTestHome(t)
 
 	cfg := &Config{Database: DBConfig{Filename: "finn_test.db"}}
 	db := initDB(cfg, false)
@@ -47,63 +45,39 @@ func TestInitDBOpensAFileDatabaseInWALMode(t *testing.T) {
 }
 
 func TestInitDBKeepsWrittenRowsAcrossReopen(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	for _, tc := range []struct {
+		name string
+		demo bool
+	}{
+		{"empty workspace", false},
+		{"seeded demo", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useTestHome(t)
+			cfg := &Config{Database: DBConfig{Filename: "finn_test.db", DemoFilename: "finn_demo_test.db"}}
+			db := initDB(cfg, tc.demo)
+			var initial int
+			if err := db.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&initial); err != nil || (initial > 0) != tc.demo {
+				t.Fatalf("unexpected initial snapshot count: %d (%v)", initial, err)
+			}
+			const data = `{"organizations":[]}`
+			if _, err := db.Exec("INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2099-12', ?, 42)", data); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-	cfg := &Config{Database: DBConfig{Filename: "finn_test.db"}}
-
-	db := initDB(cfg, false)
-	if _, err := db.Exec(
-		"INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2026-01', '{\"organizations\":[]}', 42)",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened := initDB(cfg, false)
-	t.Cleanup(func() { reopened.Close() })
-
-	var data string
-	var duration int
-	if err := reopened.QueryRow("SELECT data, duration_seconds FROM snapshots WHERE month = '2026-01'").Scan(&data, &duration); err != nil {
-		t.Fatalf("row written in WAL mode did not survive reopen: %v", err)
-	}
-	if duration != 42 {
-		t.Fatalf("duration_seconds = %d, want 42", duration)
-	}
-}
-
-func TestInitDBSeedsTheDemoWorkspaceOnce(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
-	cfg := &Config{Database: DBConfig{Filename: "finn_test.db", DemoFilename: "finn_demo_test.db"}}
-
-	db := initDB(cfg, true)
-	var seeded int
-	if err := db.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&seeded); err != nil {
-		t.Fatal(err)
-	}
-	if seeded == 0 {
-		t.Fatal("demo workspace has no snapshots after seeding")
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened := initDB(cfg, true)
-	t.Cleanup(func() { reopened.Close() })
-
-	var afterReopen int
-	if err := reopened.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&afterReopen); err != nil {
-		t.Fatal(err)
-	}
-	if afterReopen != seeded {
-		t.Fatalf("snapshot count = %d after reopen, want %d", afterReopen, seeded)
+			reopened := initDB(cfg, tc.demo)
+			t.Cleanup(func() { reopened.Close() })
+			assertQueryCount(t, reopened, "SELECT COUNT(*) FROM snapshots", initial+1)
+			var saved string
+			var duration int
+			err := reopened.QueryRow("SELECT data, duration_seconds FROM snapshots WHERE month = '2099-12'").Scan(&saved, &duration)
+			if err != nil || saved != data || duration != 42 {
+				t.Fatalf("snapshot after reopen = %q / %d (%v)", saved, duration, err)
+			}
+		})
 	}
 }
 

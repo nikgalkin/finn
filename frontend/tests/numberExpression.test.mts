@@ -10,6 +10,7 @@ test('keeps every character the expression parser understands', () => {
 
 test('rejects an edit containing characters that are not part of an amount', () => {
   assert.equal(normalizeNumberExpressionInput('1000 руб'), null);
+  assert.equal(normalizeNumberExpressionInput('касса 700'), null);
   assert.equal(normalizeNumberExpressionInput('$1 500'), null);
   assert.equal(normalizeNumberExpressionInput('1e5'), null);
   assert.equal(normalizeNumberExpressionInput('<script>'), null);
@@ -21,11 +22,6 @@ test('translates Cyrillic shorthand instead of dropping it', () => {
   assert.equal(normalizeNumberExpressionInput('2м'), '2m');
   assert.equal(normalizeNumberExpressionInput('3Б'), '3b');
   assert.equal(normalizeNumberExpressionInput('5кк'), '5kk');
-});
-
-test('rejects words instead of deleting them around an amount', () => {
-  assert.equal(normalizeNumberExpressionInput('1000 руб'), null);
-  assert.equal(normalizeNumberExpressionInput('касса 700'), null);
 });
 
 test('translates the letters the k, m and b keys emit under a Cyrillic layout', () => {

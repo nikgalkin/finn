@@ -29,7 +29,7 @@ Run Finn normally at least once to initialize your database. Configure the MCP c
 
 ## Anonymize account names
 
-By default, MCP shows real account and counterparty names and Cash Flow comments. To use aliases, hide comments and restrict Cash Flow details to one month per request, enable anonymization in your Finn configuration file and restart the MCP connection.
+By default, MCP shows real account names, counterparties, categories and Cash Flow comments. To use aliases, hide comments and restrict Cash Flow details to one month per request, enable anonymization in your Finn configuration file and restart the MCP connection.
 
 ```yaml
 mcp:
@@ -38,21 +38,26 @@ mcp:
 
 Only the configuration file controls anonymization. The setting applies to every client using that file, both with `finn mcp` and `finn mcp --write`. Remove any old anonymization flags from the client arguments. Older files with `mcp.account_aliases: true` still enable aliases.
 
-To use the same aliases across connections, save them in Finn.
+If Finn finds a broken configuration file, an unknown option under `mcp` or an invalid anonymization value, the MCP server stops before opening the database. **Without a config file, anonymization defaults to off.** Set `--config /absolute/path/to/config.yaml` in the client to require a particular file.
 
-- In **Settings → Organizations**, enter an **Anonymized name** such as `Main Bank` or `Savings`. The list includes archived organizations.
-- In **Settings → Cash Flow → Sources & recipients**, enter an **MCP alias** such as `Work`. Add a new counterparty here before using it through MCP.
+Use these fields in **Settings** to choose aliases that persist across connections. The lookup tools return aliases when anonymization is on.
 
-Within each list, aliases must be unique and must differ from every configured name. Matching ignores capitalization and surrounding spaces.
+| Settings section | Field | Lookup tool | Fields in `prepare_cash_flow` |
+| --- | --- | --- | --- |
+| Organizations, including archived ones | Anonymized name | `list_accounts` | `account`, `toAccount` |
+| Cash Flow → Sources & recipients | MCP alias | `list_counterparties` | `counterparty` |
+| Cash Flow → Categories | MCP alias | `list_categories` | `category` |
 
-Changes to saved aliases take effect on the next tool call. Finn generates a temporary alias for each remaining name, including names found only in past snapshots or the journal. Temporary aliases are stable within a connection. Look them up again after reconnecting.
+Choose labels that reveal no private information. Within each list, aliases must be unique and differ from all configured names. Matching ignores capitalization and surrounding spaces.
 
-- `list_accounts`, `get_snapshot` and `get_cash_flow` use the same aliases for both sides of a transfer.
-- Use aliases for `account`, `toAccount` and `counterparty` in `prepare_cash_flow`. Look up configured sources and recipients with `list_counterparties`. You can reuse a temporary alias from a journal entry in the same connection. Finn resolves aliases locally before applying tax defaults and checking duplicates. Unknown names require clarification.
-- `add_cash_flow` stores the original names in the journal. If a mapping changes after the preview, prepare and approve the batch again.
-- Finn omits `comment` from journal results, previews and validation issues. Existing comments stay in Finn. A comment supplied to `prepare_cash_flow` still participates in duplicate matching and is saved on confirmation.
+Leave a field blank for a random alias that lasts for the current connection. Finn also assigns temporary aliases to historical names found in snapshots or journal entries. Look up temporary aliases again after reconnecting or changing the corresponding setting.
 
-**Scope** — Amounts, currencies, tags and categories remain visible, including names written in those fields. Content shared directly with the AI client, such as screenshots or text you ask it to save, is outside Finn’s control.
+- `list_accounts`, `get_snapshot` and `get_cash_flow` use the same account aliases on both sides of transfers.
+- Use aliases from the lookup tools, snapshots or journal in `prepare_cash_flow`. To add a new name, configure it in Finn first. Unknown aliases return the row number and a message without repeating the input.
+- Finn resolves aliases locally before applying tax defaults and checking duplicates. `add_cash_flow` stores original names. If a mapping used in the draft changes, prepare and approve the batch again.
+- Comments stay hidden in journal results, previews and validation issues. A supplied comment still participates in duplicate matching and is saved on confirmation.
+
+**What stays visible** — **Tags remain visible** in balances, journal entries, previews and duplicate hints. Avoid personal details in tags and aliases. The client also sees amounts, currencies, months, taxes and journal IDs. These details can identify a transaction. In anonymous mode, Finn rejects malformed months and currency codes in results. Currency codes use 2–10 Latin letters or digits. Content you give the client directly, including screenshots and text you ask it to save, is outside Finn’s control.
 
 ## Tools
 
@@ -60,8 +65,9 @@ Changes to saved aliases take effect on the next tool call. Finn generates a tem
 | --- | --- |
 | `net_worth_history` | Returns totals and exchange-rate effects for the latest six snapshots or an explicit month range. |
 | `get_snapshot` | Returns account names, currencies, amounts and tags for the requested month or the latest snapshot. |
-| `list_accounts` | Lists exact account names and their latest known currencies and tags. Accepts an optional currency filter. |
+| `list_accounts` | Lists account names or aliases and their latest known currencies and tags. Accepts an optional currency filter. |
 | `list_counterparties` | Lists aliases for configured sources and recipients. Available when anonymization is on. |
+| `list_categories` | Lists aliases for configured Cash Flow categories when anonymization is on. |
 | `get_cash_flow` | Returns totals by currency for a month, a range or the full journal. Optional details support filters, sorting and pages of up to 25 entries. |
 | `prepare_cash_flow` | Validates a complete batch and previews taxes, amounts and duplicate decisions for each movement. |
 | `add_cash_flow` | Adds the approved draft to the journal using its ID. |
@@ -101,7 +107,7 @@ Send 1–50 complete rows in `entries` to `prepare_cash_flow`. Every row needs a
 - For income or expenses, use `entryType` of `external` (the default), a `counterparty` and a `direction` of `in` or `out`. Enter gross income. Omitting `taxRate` uses the configured rate for that source, falling back to zero. An explicit zero overrides the default. Check the resulting `taxRate` and `incomeTax` in the preview.
 - For a transfer, specify `entryType` of `transfer`, both accounts, both currencies and both amounts. Use `exchange` for a currency conversion, including trades within one wallet. Finn saves each conversion as one transfer. Supply the actual `toAmount` or use `exchangeRate` for units received per unit sent. Put linked trades in the same batch.
 
-For example, this exchange previews a receipt of 644.70 RUB.
+With anonymization off, this exchange previews a receipt of 644.70 RUB. When it is on, use account aliases from `list_accounts` instead of the demo names.
 
 ```json
 {

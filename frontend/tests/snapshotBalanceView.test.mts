@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { MemoryStorage } from './storage.mts';
 import {
   readSnapshotBalanceView,
   saveSnapshotBalanceView,
   sortSnapshotBalanceRows,
-  type SnapshotBalanceViewStorage,
 } from '../src/lib/snapshotBalanceView.ts';
 
 const balances = [
@@ -14,14 +14,6 @@ const balances = [
   { currency: 'USD', amount: 40, tags: [] },
   { currency: 'RUB', amount: 50, tags: ['stocks'] },
 ];
-
-class MemoryStorage implements SnapshotBalanceViewStorage {
-  private values = new Map<string, string>();
-
-  getItem(key: string) { return this.values.get(key) ?? null; }
-
-  setItem(key: string, value: string) { this.values.set(key, value); }
-}
 
 test('orders complete tag sets by settings and keeps untagged balances last', () => {
   const rows = sortSnapshotBalanceRows(balances, 'tag-order', {

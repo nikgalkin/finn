@@ -5,10 +5,10 @@ import { useFlowEntries } from '../../../hooks/useFlowEntries';
 import { useSettings } from '../../../hooks/useSettings';
 import { useSnapshots } from '../../../hooks/useSnapshots';
 import { fetchLatestCurrencyRates } from '../../../lib/exchangeRates';
-import { formatFullFlowAmount, formatFullFlowNumber, formatFullNumber, formatMonth, formatPercent, getDeltaColor, getPercentDeltaColor } from '../../../lib/format';
+import { formatFullFlowAmount, formatFullFlowNumber, formatMonth, formatPercent, formatPurchasePrice as formatPrice, getDeltaColor, getPercentDeltaColor } from '../../../lib/format';
 import {
   addPurchasePriceComparison, automaticPriceCurrency, buildPurchasePriceHistory, calculatePurchasePriceGroups,
-  comparePurchasePrice, getMonthlyPurchases, getPurchasePriceOptions, togglePurchasePriceBreakdown
+  comparePurchasePrice, getMonthlyPurchases, togglePurchasePriceBreakdown
 } from '../../../lib/purchasePrices';
 import type { AssetPurchasePrice, PurchasePriceGrouping, PurchasePriceMovement, PurchasePriceSelection } from '../../../lib/purchasePrices';
 import type { ParsedSnapshot } from '../../../types';
@@ -20,7 +20,6 @@ import { SegmentedControl } from '../SegmentedControl';
 import { PurchasePriceBreakdown } from './PurchasePriceBreakdown';
 import { ToolModal } from './ToolModal';
 
-const formatPrice = (rate: number) => formatFullNumber(rate, rate < 1 ? 8 : 2);
 const formatPriceQuote = (rate: number | null, from: string, to: string) => rate === null ? '—' : `1 ${from} = ${formatPrice(rate)} ${to}`;
 const gainAmountFormat = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero'
@@ -31,9 +30,38 @@ const groupingOptions = [
 ] satisfies { value: PurchasePriceGrouping; label: string }[];
 const groupLabels = { organization: 'Organization', currency: 'Asset currency' };
 const groupNotes = {
-  organization: 'Organizations appear when a current holding was bought through an exchange into that organization.',
+  organization: 'Organizations appear when they still hold units bought there in Cash Flow.',
   currency: 'The selected currency includes all organizations, including wallets that only received transfers.'
 };
+
+const purchaseCount = (count: number) => `${count} ${count === 1 ? 'purchase' : 'purchases'}`;
+
+function AutoPriceWarning({ auto }: { auto: ReturnType<typeof automaticPriceCurrency> }) {
+  const { skipped, skippedGroups, reason, currency } = auto;
+  return (
+    <details className="tool-message is-warning purchase-price-rate-gaps">
+      <summary>
+        <AlertTriangle size={16} aria-hidden="true" />
+        <strong aria-live="polite">Auto only · {purchaseCount(skipped)} skipped when choosing the price currency</strong>
+        <ChevronDown size={16} aria-hidden="true" />
+      </summary>
+      <div>
+        <span>
+          {reason === 'missing' && `Auto uses your base currency (${currency}) because no purchases could be compared. `}
+          Remaining units are unchanged. Selecting a currency manually bypasses this comparison.
+        </span>
+        {skippedGroups.map(({ month, from, to, count, missingRates }) => (
+          <span key={`${month}/${from}`}>
+            {formatMonth(month)} · {from} → {to} · {missingRates === null
+              ? 'No snapshot'
+              : `Missing ${missingRates.join(' and ')} ${missingRates.length === 1 ? 'rate' : 'rates'}`}
+            {skippedGroups.length > 1 && ` · ${purchaseCount(count)}`}
+          </span>
+        ))}
+      </div>
+    </details>
+  );
+}
 
 function ComparisonRateCell({ price, customRate, onChange }: {
   price: ReturnType<typeof comparePurchasePrice>;
@@ -147,9 +175,9 @@ function PurchasePriceChart({ asset, price, groupName, snapshots, movements }: {
             const purchases = item.dataKey === 'purchaseRate' ? item.payload?.purchases : undefined;
             const price = formatPrice(Number(value));
             if (!purchases) return price;
-            const label = purchases.count === 1 ? '1 purchase' : `${purchases.count} purchases`;
+            const label = purchaseCount(purchases.count);
             return [
-              <>{price}<br /><small>Spent {formatPrice(purchases.cost)} {quoteCurrency}</small></>,
+              <>{price}<br /><small>Cost {formatPrice(purchases.cost)} {quoteCurrency}</small></>,
               `${label} · ${formatFullFlowAmount(purchases.quantity, asset.currency)}`
             ];
           }} />} />
@@ -204,19 +232,21 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
     const codes = currencies.map(currency => (currency ?? '').trim().toUpperCase()).filter(Boolean);
     return [...new Set(codes)].map(value => ({ value }));
   }, [settings.baseCurrency, settings.secondaryCurrency, settings.currencies, snapshots, entries]);
-  const options = useMemo(
-    () => getPurchasePriceOptions(snapshots, entries, groupBy),
-    [snapshots, entries, groupBy]
+  const baseCurrency = settings.baseCurrency || 'USD';
+  const baseReport = useMemo(
+    () => calculatePurchasePriceGroups(snapshots, entries, baseCurrency, groupBy),
+    [snapshots, entries, baseCurrency, groupBy]
   );
+  const options = baseReport.groups;
   const selected = options.find(item => item.name === groupNames[groupBy]) ?? options[0];
   const auto = useMemo(
-    () => automaticPriceCurrency(selected?.payments ?? [], snapshots, settings.baseCurrency),
-    [selected, snapshots, settings.baseCurrency]
+    () => automaticPriceCurrency(selected?.payments ?? [], snapshots, baseCurrency),
+    [selected, snapshots, baseCurrency]
   );
   const quoteCurrency = priceChoice === 'auto' ? auto.currency : priceChoice;
   const { month, groups, movements } = useMemo(
-    () => calculatePurchasePriceGroups(snapshots, entries, quoteCurrency, groupBy),
-    [snapshots, entries, quoteCurrency, groupBy]
+    () => quoteCurrency === baseCurrency ? baseReport : calculatePurchasePriceGroups(snapshots, entries, quoteCurrency, groupBy),
+    [baseReport, baseCurrency, snapshots, entries, quoteCurrency, groupBy]
   );
   const group = groups.find(item => item.name === selected?.name);
   const groupLabel = groupLabels[groupBy];
@@ -228,7 +258,7 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
   const chartRow = rows.find(({ asset }) => asset.currency === selection.chartCurrency && asset.averagePrice !== null)
     ?? rows.find(({ asset }) => asset.averagePrice !== null);
   const loading = snapshotsLoading || flowsLoading || settingsLoading;
-  const error = snapshotsError ?? flowsError;
+  const error = flowsError;
   const canCompare = rows.some(({ price }) => price.source !== 'Fixed');
   const fetchingRates = rateStatus === 'loading';
   const missingRates = latestRates ? rows.filter(({ price }) => price.source === 'Snapshot').map(({ asset }) => asset.currency) : [];
@@ -274,7 +304,7 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
   return (
     <ToolModal
       title="Average Purchase Price"
-      subtitle="Current balances and prices from recorded currency exchanges"
+      subtitle="Purchases and remaining units from Cash Flow"
       icon={ChartCandlestick}
       accent="var(--accent)"
       onClose={onClose}
@@ -293,7 +323,7 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
         </div>
       )}
     >
-      {loading && <CompactLoader label="Loading balances and Cash Flow" />}
+      {loading && <CompactLoader label="Loading Cash Flow and rates" />}
       {!loading && error && (
         <div className="tool-message is-error" role="alert">
           <AlertTriangle size={16} />
@@ -303,8 +333,8 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
       {!loading && !error && !month && (
         <div className="tool-empty">
           <ChartCandlestick size={28} />
-          <strong>No snapshots yet</strong>
-          <span>Save a snapshot with a balance to see its recorded purchase price here.</span>
+          <strong>No Cash Flow entries yet</strong>
+          <span>Record an exchange in Cash Flow to see your purchase price.</span>
         </div>
       )}
       {!loading && !error && month && (
@@ -337,7 +367,7 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
               ariaLabel="Price currency"
               value={priceChoice}
               onChange={currency => {
-                if ((currency === 'auto' ? auto.currency : currency) !== quoteCurrency) resetView();
+                if ((currency === 'auto' ? auto.currency : currency) !== quoteCurrency) resetRates();
                 setPriceChoice(currency);
               }}
               options={[
@@ -351,10 +381,12 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
               dropdownWidth={180}
             />
           </div>
-          <span>Balances · {formatMonth(month)}</span>
+          <span>Cash Flow through {formatMonth(month)}</span>
           {canCompare && (
-            <div className="purchase-price-field" role="group" aria-labelledby="purchase-price-rate-source">
-              <strong id="purchase-price-rate-source">Rate source</strong>
+            <div className="purchase-price-field purchase-price-rate-source" role="group" aria-labelledby="purchase-price-rate-source">
+              <strong id="purchase-price-rate-source">
+                Rate source{snapshots[0] && !latestRates && !fetchingRates && ` · ${formatMonth(snapshots[0].month)}`}
+              </strong>
               <SegmentedControl
                 compact
                 value={fetchingRates || latestRates ? 'latest' : 'snapshot'}
@@ -363,7 +395,7 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
                   else void fetchRates();
                 }}
                 options={[
-                  { value: 'snapshot', label: 'Snapshot' },
+                  { value: 'snapshot', label: snapshots.length ? 'Snapshot' : 'Manual' },
                   {
                     value: 'latest', label: 'Latest', disabled: fetchingRates,
                     icon: fetchingRates ? <Spinner label="Fetching latest rates" size={14} /> : <RefreshCw size={14} />
@@ -374,21 +406,21 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
           )}
         </div>
       )}
-      {!loading && !error && priceChoice === 'auto' && auto.skipped > 0 && (
+      {!loading && !error && snapshotsError && (
         <div className="tool-message is-warning" role="status">
-          <AlertTriangle size={16} />
-          {auto.reason === 'missing'
-            ? `Missing historical rates. Auto uses your base currency (${auto.currency}).`
-            : 'Auto skipped purchases without historical rates when choosing the price currency.'}
+          <AlertTriangle size={16} /> Could not load snapshot rates. Purchases in the selected price currency are still available.
         </div>
+      )}
+      {!loading && !error && priceChoice === 'auto' && auto.skipped > 0 && (
+        <AutoPriceWarning auto={auto} />
       )}
       {!loading && !error && month && !group && (
         <div className="tool-empty">
           <ChartCandlestick size={28} />
-          <strong>No current balances priced in {quoteCurrency}</strong>
-          <span>{!selected && groupBy === 'organization'
-            ? 'Choose Currency to include balances received through transfers.'
-            : 'A current balance needs a recorded purchase cost in the selected price currency. Try another price currency.'}</span>
+          <strong>No remaining purchases in Cash Flow</strong>
+          <span>{groupBy === 'organization'
+            ? 'Choose Currency to include wallets that only received transfers, or record an exchange in Cash Flow.'
+            : 'Record an exchange in Cash Flow. Fully spent or sold purchases are excluded.'}</span>
         </div>
       )}
       {!loading && !error && group && (
@@ -410,8 +442,8 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
                   <th scope="col">Asset</th>
                   <th scope="col">Average price</th>
                   <th scope="col">Comparison rate</th>
-                  <th scope="col">Current balance</th>
-                  <th scope="col">Balance with a price</th>
+                  <th scope="col">Remaining units</th>
+                  <th scope="col">Remaining cost ({quoteCurrency})</th>
                 </tr>
               </thead>
               <tbody>
@@ -435,10 +467,12 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
                         customRate={customRates[currency]}
                         onChange={rate => setCustomRate(asset, rate)}
                       />
-                      <td>{formatFullFlowNumber(balance)}</td>
+                      <td>{formatFullFlowAmount(balance, currency)}</td>
                       <td>
-                        <strong>{formatFullNumber(pricedQuantity / balance * 100, 1)}%</strong>
-                        <small>{formatFullFlowNumber(pricedQuantity)} {currency}</small>
+                        <strong>{formatPrice(asset.averagePrice === null ? null : asset.averagePrice * pricedQuantity)}</strong>
+                        {pricedQuantity < balance && (
+                          <small>{pricedQuantity ? `For ${formatFullFlowAmount(pricedQuantity, currency)} only` : 'Missing conversion rate'}</small>
+                        )}
                       </td>
                     </tr>
                   );
@@ -460,15 +494,26 @@ export function PurchasePricesModal({ onClose }: { onClose: () => void }) {
               />
             </ChartTransition>
           )}
-          <p className="purchase-price-note">
-            Latest and custom rates appear as a separate point on the chart. Latest keeps custom rates. Snapshot clears them.{' '}
-            {groupNotes[groupBy]}{' '}
-            Prices are weighted by quantity and use Cash Flow through the snapshot month.
-            Coverage includes purchases with a rate in the selected currency, using snapshots from the purchase months and 1 USDT ≈ 1 USD.
-            Outflows use units with a recorded price first. Transfers in the same currency carry over their purchase price.
-            The percentage compares the asset price in the selected currency, even when the quote is displayed in reverse.
-            Unrealized P/L only covers units with a recorded price.
-          </p>
+          <details className="purchase-price-note">
+            <summary>How prices are calculated</summary>
+            <p>
+              Cash Flow tracks purchases less expenses, sales and transfer fees. Transfers carry their cost to the receiving
+              account. Snapshot balances never change these quantities. {groupNotes[groupBy]}
+            </p>
+            <p>
+              Payments in {quoteCurrency} use the amount spent, with 1 USDT ≈ 1 USD. For other currencies, Finn carries
+              over the weighted average cost of the units spent from that account. Only the uncovered part uses
+              the purchase month’s snapshot rate.
+            </p>
+            <p>
+              The average is the remaining cost divided by the units with a known cost. Units without a cost
+              are excluded from the average and P/L.
+            </p>
+            <p>
+              The percentage and unrealized P/L compare the asset price in {quoteCurrency} with its average.
+              Latest keeps custom rates. Select {snapshots.length ? 'Snapshot' : 'Manual'} to clear overrides.
+            </p>
+          </details>
         </>
       )}
     </ToolModal>

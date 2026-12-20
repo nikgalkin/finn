@@ -16,6 +16,7 @@ import { CommentModal } from './components/SnapshotCommentModal';
 import { TimeframeControl } from './components/TimeframeControl';
 import { FlowCsvImportModal } from './components/FlowCsvImportModal';
 import { FlowNetSummary } from './components/FlowNetSummary';
+import { FlowEntryId } from './components/FlowEntryId';
 import { AppSelect } from './components/AppSelect';
 import { findFlowCsvDuplicates, parseFlowCsv } from '../lib/flowCsv';
 import type { FlowCsvPreview } from '../lib/flowCsv';
@@ -125,8 +126,22 @@ export default function CashFlow() {
     return () => { cancelled = true; };
   }, [settings.cashFlow?.enabled, settingsLoading]);
 
-  const months = useMemo(() => Array.from(new Set(entries.map(entry => entry.month))).sort((a, b) => a.localeCompare(b)), [entries]);
-  const allCategorySuggestions = useMemo(() => Array.from(new Set(entries.map(entry => entry.category).filter(Boolean))).sort((a, b) => a.localeCompare(b)), [entries]);
+  const { months, allCategorySuggestions, journalIdWidth } = useMemo(() => {
+    const journalMonths = new Set<string>();
+    const journalCategories = new Set<string>();
+    let maxId = 0;
+    for (const { month, category, id } of entries) {
+      journalMonths.add(month);
+      if (category) journalCategories.add(category);
+      maxId = Math.max(maxId, id);
+    }
+    const digits = Math.max(2, String(maxId).length);
+    return {
+      months: [...journalMonths].sort(),
+      allCategorySuggestions: [...journalCategories].sort((a, b) => a.localeCompare(b)),
+      journalIdWidth: `calc(${digits}ch + 12px + 8px)`
+    };
+  }, [entries]);
   const editorMonth = periodEditor?.month;
   const editorSnapshot = editorMonth ? snapshots.find(snapshot => snapshot.month <= editorMonth) : undefined;
   const effectiveEndMonth = endMonth && startMonth && endMonth < startMonth ? startMonth : endMonth;
@@ -666,6 +681,7 @@ export default function CashFlow() {
                         <div className="cash-flow-year-body">
                           <table className="table cash-flow-period-table" style={{ minWidth: '850px' }}>
                             <colgroup>
+                              <col className="cash-flow-journal-id-column" style={{ width: journalIdWidth }} />
                               <col />
                               <col />
                               <col />
@@ -675,6 +691,7 @@ export default function CashFlow() {
                             </colgroup>
                             <thead>
                               <tr>
+                                <th>ID</th>
                                 <th>Movement</th>
                                 <th>From / To</th>
                                 <th>Category</th>
@@ -692,8 +709,9 @@ export default function CashFlow() {
                                 const movementColor = isTransfer ? '#60a5fa' : getDeltaColor(netAmount);
                                 return (
                                   <tr key={entry.id}>
+                                    <td><FlowEntryId id={entry.id} /></td>
                                     <td>
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: movementColor, fontWeight: 600, fontSize: '13px' }}>
+                                      <span className="cash-flow-movement-label" style={{ color: movementColor }}>
                                         {isTransfer ? <ArrowRightLeft size={15} /> : entry.direction === 'in' ? <ArrowDown size={15} /> : <ArrowUp size={15} />}
                                         {isTransfer ? 'Transfer' : entry.direction === 'in' ? 'Incoming' : 'Outgoing'}
                                       </span>

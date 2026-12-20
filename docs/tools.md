@@ -399,29 +399,70 @@ winner.
 
 ### Average Purchase Price
 
-Choose how to group current balances. **Price currency** defaults to **Auto**.
+This tool follows purchases through the entire Cash Flow journal, including entries after the
+last snapshot. **Remaining units** come from recorded exchanges, transfers and outflows.
+Snapshot balances have no effect. If a sale is missing from Cash Flow, those units will still
+appear here. You can use the tool without saving a snapshot.
 
 - **Organization** shows assets in one organization. The organization appears when at least one
   current holding includes a purchase made there.
 - **Currency** combines one asset across all organizations, including wallets that only received
   transfers. Choose the asset under **Asset currency**.
 
-**Auto** picks the currency you spent the most in for the selected group across the full
-Cash Flow history through the latest snapshot month.
+**Price currency** defaults to **Auto**, which picks the currency you spent the most in for
+the selected group across the full Cash Flow history.
 For example, **Auto (RUB)** means the table, chart, and P/L use RUB. Pick any currency directly
 to keep it fixed as you switch groups.
 
-Finn compares the amounts paid in Cash Flow using your base currency and each purchase month's
-snapshot rates. USD and USDT count together as USD. Same-currency transfers add no spending.
-If you paid in just one currency, Finn can select it without a conversion rate. For mixed payments
-Finn skips purchases it cannot convert and shows a note. When no purchases can be compared,
-**Auto** uses your base currency.
+Finn compares payments in your base currency using the same exchange chains and fallback rates
+as the purchase breakdown. USD and USDT count together as USD. Same-currency transfers add no spending.
+If you paid in just one currency, Finn can select it without a conversion rate. For mixed payments,
+the **Auto only** notice counts payments that Finn could not fully price in your base currency
+and skipped when comparing spending. Expand the notice
+to see every affected month and currency pair, including missing rates or snapshots. When no purchases
+can be compared, **Auto** uses your base currency. Choosing a currency manually bypasses this
+comparison. The number of remaining units stays the same in either mode.
 
-In both views, transfers in the same currency carry the original purchase cost to the receiving
-account without counting another purchase. Finn limits the units with a known cost to the actual
-balance in each account. The weighted average and unrealized P/L use only those units.
+Select an asset to see the purchases that still contribute to it. **Original cost** is the full
+payment in the selected price currency. **Remaining cost** is the share of that cost attributable
+to the remaining units. For example, if you buy 4 units for 200 USD and later sell 1, the row
+shows 75% left, an original cost of 200 USD and a remaining cost of 150 USD.
 
-Under **Rate source**, switch from **Snapshot** to **Latest** to fetch current rates.
+Expenses and sales reduce all earlier purchases of the asset in that account proportionally.
+Same-currency transfers carry the cost of the units received to the destination. A transfer fee
+reduces the units and cost. The **Currency** view combines the portions held in different accounts
+and counts each original purchase once.
+
+#### Exchanges through another currency
+
+Record each exchange separately in Cash Flow, in the order it happened. Finn processes months
+chronologically and entries within a month in ascending entry ID order. The next exchange must
+spend from the account that received the intermediate currency. If you moved it to a different
+account, record that transfer as well.
+
+For example, you buy 100 USDT for 1,200,000 UZS and another 200 USDT for 2,700,000 UZS.
+The account now holds 300 USDT at a weighted average of 13,000 UZS per USDT. If you spend
+80 USDT on BTC, the purchase costs 1,040,000 UZS in the UZS view and 80 USD in the USD
+view. The remaining 220 USDT keep the same average. A later purchase changes the average
+for future exchanges only.
+
+Finn uses the following order for each exchange.
+
+1. When the payment matches the selected price currency, Finn uses the recorded amount.
+   For purchase costs, 1 USDT counts as 1 USD.
+2. Otherwise, **Weighted average** carries the cost of the units spent from that account.
+   This works through multiple exchanges, including across months.
+3. **Snapshot** converts only the part with no known cost, using the rate for the month of
+   that exchange. When both sources contribute, the row shows the amount and rate for each.
+
+If neither source covers the entire payment, Finn still shows all received units. Only the
+proportion with a known cost contributes to the average, chart purchase price and unrealized P/L.
+A dash means no cost is available. A single UZS to BTC entry cannot recover an unrecorded USDT
+amount. Record both exchanges to preserve the intermediate payment.
+
+#### Comparing rates
+
+Under **Rate source**, switch from **Snapshot** (or **Manual** without snapshots) to **Latest** to fetch current rates.
 Select **Latest** again to refresh them. You can also type a rate directly in the
 **Comparison rate** column. Follow the currency order shown in the row. For example, if the row
 shows 1 USD in UZS, enter the number of UZS per dollar. The rate field accepts the same
@@ -430,16 +471,16 @@ The percentage and unrealized P/L update as you type. Editing a rate for an asse
 purchase price also switches the chart to that asset.
 
 The chart shows a fetched or custom rate as a separate **Latest** or **Custom** point on the right.
-A dashed line connects it to the last snapshot when that snapshot has a rate. The average purchase
+A dashed line connects it to the last month on the chart when that month has a snapshot rate. The average purchase
 price and all recorded rates stay unchanged. Resetting to the snapshot removes the extra point.
 
 **Latest** keeps custom rates and uses snapshot rates for missing quotes when available.
-Click the × beside **Custom** to remove one override. Select **Snapshot** to clear all overrides
+Click the × beside **Custom** to remove one override. Select **Snapshot** or **Manual** to clear all overrides
 and discard fetched rates, even during a refresh. Changing the grouping, selection, or price
 currency also resets the comparison, as does closing the tool.
 
-Select an asset to trace the purchases and transfers that contributed to its cost. Each month links
-to Cash Flow. Opening or closing a breakdown for an asset without a recorded purchase price keeps
+Each month in the breakdown links to Cash Flow. Changing the price currency keeps the breakdown
+open. Opening or closing a breakdown for an asset without a recorded purchase price keeps
 the current chart visible. Hover over a purchase marker to see the amount acquired and the total
 spent in the selected price currency for that month.
 

@@ -34,7 +34,7 @@ func TestFlowAPICRUD(t *testing.T) {
 	router, _ := newFlowAPITestRouter(t)
 
 	created := performFlowRequest(router, http.MethodPost, "/api/flows", `{
-		"month":"2026-07", "direction":"in", "counterparty":" Acme ",
+		"month":"2026-07", "direction":"in", "counterparty":" Acme ", "tag":" stocks ", "toTag":"ignored",
 		"currency":"usd", "amount":1200.5, "taxRate":6, "category":"Salary", "comment":"July salary"
 	}`)
 	if created.Code != http.StatusCreated {
@@ -48,16 +48,12 @@ func TestFlowAPICRUD(t *testing.T) {
 		t.Fatalf("created entry = %+v, want normalized fields and id", entry)
 	}
 
-	listed := performFlowRequest(router, http.MethodGet, "/api/flows", "")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list status = %d, want %d", listed.Code, http.StatusOK)
+	if entry.Tag != "stocks" || entry.ToTag != "" {
+		t.Fatalf("external tags = %q -> %q, want only stocks", entry.Tag, entry.ToTag)
 	}
-	var entries []FlowEntry
-	if err := json.Unmarshal(listed.Body.Bytes(), &entries); err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].ID != entry.ID {
-		t.Fatalf("listed entries = %+v, want created entry", entries)
+	listed := readFlowEntriesTest(t, router)
+	if len(listed) != 1 || listed[0] != entry {
+		t.Fatalf("listed entries = %+v, want %+v", listed, entry)
 	}
 
 	updated := performFlowRequest(router, http.MethodPut, "/api/flows/"+strconv.FormatInt(entry.ID, 10), `{
@@ -85,11 +81,7 @@ func TestFlowAPIListsNewestMonthAndIDFirst(t *testing.T) {
 	first := insertFlowTestEntry(t, db, "2027-01", "out", "Shop", 1)
 	older := insertFlowTestEntry(t, db, "2026-12", "out", "Shop", 2)
 	second := insertFlowTestEntry(t, db, "2027-01", "out", "Shop", 3)
-	list := performFlowRequest(router, http.MethodGet, "/api/flows", "")
-	var entries []FlowEntry
-	if err := json.Unmarshal(list.Body.Bytes(), &entries); err != nil {
-		t.Fatal(err)
-	}
+	entries := readFlowEntriesTest(t, router)
 	if len(entries) != 3 || entries[0].ID != second || entries[1].ID != first || entries[2].ID != older {
 		t.Fatalf("unexpected journal order: %+v", entries)
 	}
@@ -99,7 +91,7 @@ func TestFlowAPIStoresTransferAsCashFlowMovement(t *testing.T) {
 	router, _ := newFlowAPITestRouter(t)
 	created := performFlowRequest(router, http.MethodPost, "/api/flows", `{
 		"month":"2026-07", "entryType":"transfer", "account":" Alfa ", "toAccount":"Broker",
-		"currency":"rub", "toCurrency":"usd", "amount":100000, "toAmount":1100, "comment":" P2P "
+		"tag":"checking", "toTag":" stocks ", "currency":"rub", "toCurrency":"usd", "amount":100000, "toAmount":1100, "comment":" P2P "
 	}`)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create transfer status = %d, want %d; body: %s", created.Code, http.StatusCreated, created.Body.String())
@@ -111,89 +103,59 @@ func TestFlowAPIStoresTransferAsCashFlowMovement(t *testing.T) {
 	if transfer.EntryType != "transfer" || transfer.Direction != "out" || transfer.Account != "Alfa" || transfer.ToAccount != "Broker" || transfer.Currency != "RUB" || transfer.ToCurrency != "USD" || transfer.ToAmount != 1100 {
 		t.Fatalf("created transfer = %+v, want normalized transfer fields", transfer)
 	}
+	if transfer.Tag != "checking" || transfer.ToTag != "stocks" {
+		t.Fatalf("transfer tags = %q -> %q, want checking -> stocks", transfer.Tag, transfer.ToTag)
+	}
+	listed := readFlowEntriesTest(t, router)
+	if len(listed) != 1 || listed[0] != transfer {
+		t.Fatalf("listed entries = %+v, want %+v", listed, transfer)
+	}
 }
 
 func TestFlowAPIRejectsInvalidEntry(t *testing.T) {
 	router, _ := newFlowAPITestRouter(t)
-	response := performFlowRequest(router, http.MethodPost, "/api/flows", `{
-		"month":"2026-13", "direction":"sideways", "counterparty":"", "currency":"", "amount":0
-	}`)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid create status = %d, want %d", response.Code, http.StatusBadRequest)
+	invalidValues := gin.H{"month": "2026-13", "direction": "sideways", "counterparty": "", "currency": "", "amount": 0, "taxRate": 101}
+	for field, invalid := range invalidValues {
+		t.Run(field, func(t *testing.T) {
+			entry := gin.H{"month": "2026-07", "direction": "in", "counterparty": "Acme", "currency": "USD", "amount": 100}
+			entry[field] = invalid
+			response := toolsRequest(t, router, http.MethodPost, "/api/flows", entry)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("invalid %s = %d: %s", field, response.Code, response.Body)
+			}
+		})
 	}
 }
 
-func TestFlowAPIRejectsInvalidTaxRate(t *testing.T) {
-	router, _ := newFlowAPITestRouter(t)
-	response := performFlowRequest(router, http.MethodPost, "/api/flows", `{
-		"month":"2026-07", "direction":"in", "counterparty":"Acme", "currency":"USD", "amount":100, "taxRate":101
-	}`)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid tax status = %d, want %d", response.Code, http.StatusBadRequest)
-	}
-}
-
-func TestFlowAPIImportsEntriesAndSkipsExactDuplicates(t *testing.T) {
-	router, db := newFlowAPITestRouter(t)
-	insertFlowTestEntry(t, db, "2026-07", "in", "Acme", 100)
-
-	response := performFlowRequest(router, http.MethodPost, "/api/flows/import", `{
-		"entries":[
-			{"month":"2026-07","direction":"in","counterparty":" Acme ","currency":"usd","amount":100,"taxRate":0,"category":"","comment":""},
-			{"month":"2026-07","direction":"out","counterparty":"Landlord","currency":"rub","amount":80,"taxRate":0,"category":"Rent","comment":"July"},
-			{"month":"2026-07","direction":"out","counterparty":"Landlord","currency":"RUB","amount":80,"taxRate":0,"category":"Rent","comment":"July"}
-		]
-	}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("import status = %d, want %d; body: %s", response.Code, http.StatusOK, response.Body.String())
-	}
-
-	var result FlowImportResult
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Imported != 1 || result.Skipped != 2 {
-		t.Fatalf("import result = %+v, want 1 imported and 2 skipped", result)
-	}
-
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 2 {
-		t.Fatalf("flow entry count = %d, want 2", count)
-	}
-}
-
-func TestFlowAPIImportsExactDuplicatesWhenRequested(t *testing.T) {
-	router, db := newFlowAPITestRouter(t)
-	insertFlowTestEntry(t, db, "2026-07", "in", "Acme", 100)
-
-	response := performFlowRequest(router, http.MethodPost, "/api/flows/import", `{
-		"allowDuplicates":true,
-		"entries":[
-			{"month":"2026-07","direction":"in","counterparty":"Acme","currency":"USD","amount":100},
-			{"month":"2026-07","direction":"in","counterparty":"Acme","currency":"USD","amount":100}
-		]
-	}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("duplicate import status = %d, want %d; body: %s", response.Code, http.StatusOK, response.Body.String())
-	}
-
-	var result FlowImportResult
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Imported != 2 || result.Skipped != 0 {
-		t.Fatalf("duplicate import result = %+v, want 2 imported and 0 skipped", result)
-	}
-
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM flow_entries").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 3 {
-		t.Fatalf("flow entry count = %d, want 3", count)
+func TestFlowAPIImportDuplicates(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		allow bool
+		want  FlowImportResult
+	}{
+		{"skip by default", false, FlowImportResult{Imported: 1, Skipped: 2}},
+		{"allow duplicates", true, FlowImportResult{Imported: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, db := newFlowAPITestRouter(t)
+			insertFlowTestEntry(t, db, "2026-07", "in", "Acme", 100)
+			body := gin.H{"entries": []FlowEntryRequest{
+				{Month: "2026-07", Direction: "in", Counterparty: " Acme ", Currency: "usd", Amount: 100},
+				{Month: "2026-07", Direction: "out", Counterparty: "Landlord", Currency: "rub", Amount: 80, Category: "Rent", Comment: "July"},
+				{Month: "2026-07", Direction: "out", Counterparty: "Landlord", Currency: "RUB", Amount: 80, Category: "Rent", Comment: "July"},
+			}}
+			if tc.allow {
+				body["allowDuplicates"] = true
+			}
+			response := toolsRequest(t, router, http.MethodPost, "/api/flows/import", body)
+			var result FlowImportResult
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || result != tc.want {
+				t.Fatalf("import = %d %s, want %+v (%v)", response.Code, response.Body, tc.want, err)
+			}
+			if got := len(readFlowEntriesTest(t, router)); got != 1+tc.want.Imported {
+				t.Fatalf("saved %d movements, want %d", got, 1+tc.want.Imported)
+			}
+		})
 	}
 }
 
@@ -406,13 +368,19 @@ func TestFlowAPIPeriodAcceptsAnEmptyBaselineAndCanClearTheMonth(t *testing.T) {
 	}
 }
 
-func readFlowPeriodTest(t *testing.T, router http.Handler, month string) []FlowEntry {
+func readFlowEntriesTest(t *testing.T, router http.Handler) []FlowEntry {
 	t.Helper()
 	response := performFlowRequest(router, http.MethodGet, "/api/flows", "")
 	var entries []FlowEntry
 	if err := json.Unmarshal(response.Body.Bytes(), &entries); err != nil || response.Code != http.StatusOK {
 		t.Fatalf("load flows = %d: %s (%v)", response.Code, response.Body, err)
 	}
+	return entries
+}
+
+func readFlowPeriodTest(t *testing.T, router http.Handler, month string) []FlowEntry {
+	t.Helper()
+	entries := readFlowEntriesTest(t, router)
 	result := make([]FlowEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Month == month {
@@ -445,54 +413,4 @@ func insertFlowTestEntry(t *testing.T, db *sql.DB, month, direction, counterpart
 		t.Fatal(err)
 	}
 	return id
-}
-
-func TestFlowAPIRoundTripsMovementTags(t *testing.T) {
-	router, _ := newFlowAPITestRouter(t)
-
-	created := performFlowRequest(router, http.MethodPost, "/api/flows", `{
-		"month":"2026-07", "direction":"in", "counterparty":"Acme", "tag":" stocks ", "toTag":"ignored",
-		"currency":"USD", "amount":1200, "category":"Salary"
-	}`)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create status = %d, want %d; body: %s", created.Code, http.StatusCreated, created.Body.String())
-	}
-	var entry FlowEntry
-	if err := json.Unmarshal(created.Body.Bytes(), &entry); err != nil {
-		t.Fatal(err)
-	}
-	if entry.Tag != "stocks" {
-		t.Fatalf("created tag = %q, want trimmed stocks", entry.Tag)
-	}
-	if entry.ToTag != "" {
-		t.Fatalf("external toTag = %q, want cleared", entry.ToTag)
-	}
-
-	transfer := performFlowRequest(router, http.MethodPost, "/api/flows", `{
-		"month":"2026-07", "entryType":"transfer", "account":"Alfa", "toAccount":"Broker",
-		"tag":"checking", "toTag":" stocks ", "currency":"RUB", "toCurrency":"USD",
-		"amount":100000, "toAmount":1100
-	}`)
-	if transfer.Code != http.StatusCreated {
-		t.Fatalf("create transfer status = %d, want %d; body: %s", transfer.Code, http.StatusCreated, transfer.Body.String())
-	}
-
-	listed := performFlowRequest(router, http.MethodGet, "/api/flows", "")
-	var entries []FlowEntry
-	if err := json.Unmarshal(listed.Body.Bytes(), &entries); err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("listed entries = %d, want 2", len(entries))
-	}
-	byType := make(map[string]FlowEntry, 2)
-	for _, listedEntry := range entries {
-		byType[listedEntry.EntryType] = listedEntry
-	}
-	if byType["external"].Tag != "stocks" {
-		t.Fatalf("listed external tag = %q, want stocks", byType["external"].Tag)
-	}
-	if byType["transfer"].Tag != "checking" || byType["transfer"].ToTag != "stocks" {
-		t.Fatalf("listed transfer tags = %q -> %q, want checking -> stocks", byType["transfer"].Tag, byType["transfer"].ToTag)
-	}
 }

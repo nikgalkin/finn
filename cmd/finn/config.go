@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -47,6 +49,14 @@ type BackupTarget struct {
 // explicit path that cannot be read is fatal: silently falling back to the
 // defaults would point the app at another database than the one asked for.
 func LoadConfig(explicitPath string) *Config {
+	cfg, err := loadConfig(explicitPath, false)
+	if err != nil {
+		log.Fatalf("❌ Config CRITICAL: %v", err)
+	}
+	return cfg
+}
+
+func loadConfig(explicitPath string, forMCP bool) (*Config, error) {
 	v := viper.New()
 
 	// 1. Настраиваем поиск YAML файла
@@ -67,7 +77,7 @@ func LoadConfig(explicitPath string) *Config {
 	v.SetEnvPrefix("FINN")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_")) // backup.cipher_key -> FINN_BACKUP_CIPHER_KEY
 	if err := v.BindEnv("backup.cipher_key"); err != nil {
-		log.Fatalf("❌ Config CRITICAL: Unable to bind backup.cipher_key: %v\n", err)
+		return nil, fmt.Errorf("bind backup.cipher_key: %w", err)
 	}
 
 	// Устанавливаем дефолты на случай, если конфиг-файла вообще нет
@@ -85,18 +95,25 @@ func LoadConfig(explicitPath string) *Config {
 	if err := v.ReadInConfig(); err != nil {
 		var notFound viper.ConfigFileNotFoundError
 		switch {
-		case explicitPath != "":
-			log.Fatalf("❌ Config CRITICAL: Unable to read %s: %v\n", explicitPath, err)
-		case errors.As(err, &notFound):
+		case explicitPath == "" && errors.As(err, &notFound):
 			log.Println("ℹ️  Config: No config.yaml found, using environment variables and defaults.")
+		case forMCP:
+			return nil, errors.New("cannot read Finn configuration. Check the config file before starting MCP")
+		case explicitPath != "":
+			return nil, fmt.Errorf("unable to read %s: %w", explicitPath, err)
 		default:
 			log.Printf("⚠️  Config: Error reading config file: %v\n", err)
 		}
-	} else {
+	} else if !forMCP {
 		log.Printf("ℹ️  Config: Loaded from %s\n", v.ConfigFileUsed())
 	}
 
 	// Pin anonymization to the file before enabling FINN_* overrides for other settings.
+	if forMCP {
+		if err := validateMCPConfig(v.Get("mcp")); err != nil {
+			return nil, err
+		}
+	}
 	anonymize := v.Get(anonymizeKey)
 	if v.GetBool("mcp.account_aliases") { // Original YAML key.
 		anonymize = true
@@ -107,7 +124,10 @@ func LoadConfig(explicitPath string) *Config {
 	// 3. Распаковываем всё в нашу структуру
 	var config Config
 	if err := v.Unmarshal(&config); err != nil {
-		log.Fatalf("❌ Config CRITICAL: Unable to decode into struct: %v\n", err)
+		if forMCP {
+			return nil, errors.New("invalid Finn configuration. Check the config file before starting MCP")
+		}
+		return nil, fmt.Errorf("decode config: %w", err)
 	}
 
 	// Обработка путей ($HOME) и выставление дефолтного retention
@@ -128,5 +148,22 @@ func LoadConfig(explicitPath string) *Config {
 		log.Println("ℹ️  Backup: backup.cipher_key looks like a passphrase, so it is stretched with Argon2id. 'finn backup generate-key' produces a stronger key.")
 	}
 
-	return &config
+	return &config, nil
+}
+
+// Reject typos and malformed legacy values instead of silently exposing names.
+func validateMCPConfig(section any) error {
+	options, ok := section.(map[string]any)
+	if !ok {
+		return errors.New("invalid mcp section. Set mcp.anonymize_account_names to true or false")
+	}
+	for key, value := range options {
+		if key != "anonymize_account_names" && key != "account_aliases" {
+			return errors.New("unknown mcp setting. Use mcp.anonymize_account_names")
+		}
+		if _, err := strconv.ParseBool(fmt.Sprint(value)); err != nil {
+			return errors.New("invalid MCP anonymization setting. Use true or false")
+		}
+	}
+	return nil
 }

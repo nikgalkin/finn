@@ -99,47 +99,35 @@ test('suggests a clean monthly contribution at one percent of current capital', 
   assert.equal(suggestMonthlyContribution(0), 0);
 });
 
+const portfolio = [
+  { id: 'stocks', label: 'Stocks', currentAmount: 80, targetPercent: 50 },
+  { id: 'bonds', label: 'Bonds', currentAmount: 20, targetPercent: 50 }
+];
+
 test('calculates a full rebalance and preserves cash in the target total', () => {
-  const result = calculateRebalance([
-    { id: 'stocks', label: 'Stocks', currentAmount: 80, targetPercent: 50 },
-    { id: 'bonds', label: 'Bonds', currentAmount: 20, targetPercent: 50 }
-  ], 20);
+  const result = calculateRebalance(portfolio, 20);
 
   assert.equal(result.portfolioTotal, 120);
   assert.equal(result.suggestions[0].difference, -20);
   assert.equal(result.suggestions[1].difference, 40);
 });
 
-test('buy-only rebalance never recommends a sale', () => {
-  const result = calculateRebalance([
-    { id: 'stocks', label: 'Stocks', currentAmount: 80, targetPercent: 50 },
-    { id: 'bonds', label: 'Bonds', currentAmount: 20, targetPercent: 50 }
-  ], 20, true);
+test('buy-only rebalance allocates just the available cash without selling', () => {
+  const result = calculateRebalance(portfolio, 20, true);
 
   assert.equal(result.suggestions[0].difference, 0);
   assert.equal(result.suggestions[1].difference, 20);
+  assert.equal(result.tradeVolume, 20);
+  assert.equal(result.largestDriftPercent, 30);
 });
 
 test('reports drift and the volume a rebalance would trade', () => {
-  const result = calculateRebalance([
-    { id: 'stocks', label: 'Stocks', currentAmount: 80, targetPercent: 50 },
-    { id: 'bonds', label: 'Bonds', currentAmount: 20, targetPercent: 50 }
-  ], 0);
+  const result = calculateRebalance(portfolio, 0);
 
   assert.equal(result.suggestions[0].driftPercent, 30);
   assert.equal(result.suggestions[1].driftPercent, -30);
   assert.equal(result.largestDriftPercent, 30);
   assert.equal(result.tradeVolume, 60);
-});
-
-test('buy-only trade volume counts only the cash that gets allocated', () => {
-  const result = calculateRebalance([
-    { id: 'stocks', label: 'Stocks', currentAmount: 80, targetPercent: 50 },
-    { id: 'bonds', label: 'Bonds', currentAmount: 20, targetPercent: 50 }
-  ], 20, true);
-
-  assert.equal(result.tradeVolume, 20);
-  assert.equal(result.largestDriftPercent, 30);
 });
 
 test('normalizes target percentages to exactly one hundred', () => {

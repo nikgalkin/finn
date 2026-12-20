@@ -50,14 +50,6 @@ export const appendJsonPath = (base: string, key: string | number): string => {
   return `${base}."${key.replace(/"/g, '""')}"`;
 };
 
-/** Renders a value as a SQL literal for generated json_set snippets. */
-export const toSqlLiteral = (value: unknown): string => {
-  if (value === null || value === undefined) return 'NULL';
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (typeof value === 'string') return `'${value.replace(/'/g, "''")}'`;
-  return `json('${JSON.stringify(value).replace(/'/g, "''")}')`;
-};
-
 /**
  * Paths of every object or array inside a value, in document order. Used to
  * expand or collapse the whole tree at once; `maxDepth` builds the initial

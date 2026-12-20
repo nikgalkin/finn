@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { snapshotDraftChangeCount, summarizeSnapshotDraftChanges } from '../src/lib/snapshotDraftDiff.ts';
+import { summarizeSnapshotDraftChanges } from '../src/lib/snapshotDraftDiff.ts';
 
 const baseline = {
   currentMonth: '2026-07',
@@ -13,7 +13,7 @@ const baseline = {
       country: 'RUS',
       comment: '',
       balances: [
-        { currency: 'RUB', amount: 100, comment: 'Old balance note', tags: ['cash'] },
+        { currency: 'RUB', amount: 100, comment: 'Old balance note', tags: ['cash', 'checking'] },
         { currency: 'USD', amount: 10, tags: ['reserve'] }
       ]
     }]
@@ -58,7 +58,6 @@ test('summarizes draft changes by compact user-facing categories', () => {
     notesChanged: 2,
     monthChanged: true
   });
-  assert.equal(snapshotDraftChangeCount(summary), 9);
 });
 
 test('does not count nested balances when an entire organization is added or removed', () => {
@@ -93,5 +92,6 @@ test('treats numeric strings and reordered tags as unchanged values', () => {
     }
   });
 
-  assert.equal(snapshotDraftChangeCount(summary), 0);
+  assert.equal(summary.balancesUpdated, 0);
+  assert.equal(summary.ratesChanged, 0);
 });

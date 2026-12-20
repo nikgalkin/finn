@@ -88,4 +88,5 @@ test('shortens long flow amounts to k/m/b/t', () => {
   assert.equal(formatCompactFlowAmount(-704754.7, 'RUB'), '-704.7K RUB');
   assert.equal(formatCompactFlowAmount(12300000, 'RUB'), '12.3M RUB');
   assert.equal(formatCompactFlowAmount(4200000000, 'RUB'), '4.2B RUB');
+  assert.equal(formatCompactFlowAmount(4_200_000_000_000, 'RUB'), '4.2T RUB');
 });
