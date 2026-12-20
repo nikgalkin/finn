@@ -17,6 +17,7 @@ import { useCloseOnEscape } from '../../hooks/useCloseOnEscape';
 import { CommentModal } from './SnapshotCommentModal';
 import { formatFlowNumber, formatMonth } from '../../lib/format';
 import { TransferAmountWarning } from './TransferAmountWarning';
+import { FlowEntryId } from './FlowEntryId';
 
 type FlowPeriodModalProps = {
   month: string;
@@ -427,7 +428,7 @@ export function FlowPeriodModal({
             >
               <div className="cash-flow-period-row-number">{index + 1}</div>
               <div className="cash-flow-field cash-flow-period-direction">
-                <span>Type</span>
+                <span className="cash-flow-type-label">Type <FlowEntryId id={draft.id} /></span>
                 <div className="cash-flow-direction-switch" role="group" aria-label={`Movement ${index + 1} type`}>
                   <QuickHoverTooltip text="Incoming">
                     <button type="button" className={draft.entryType === 'external' && draft.direction === 'in' ? 'is-active is-in' : ''} aria-label="Incoming movement" aria-pressed={draft.entryType === 'external' && draft.direction === 'in'} onClick={() => updateDraft(draft.clientID, { entryType: 'external', direction: 'in', taxRate: defaultTaxRate(draft.counterparty) })}><ArrowDown size={16} /></button>
@@ -594,11 +595,11 @@ export function FlowPeriodModal({
                           setRecovery({ ...recovery, choices: { ...recovery.choices, [id]: next } });
                         }}>
                           <option value="">Choose an action</option>
-                          <option value="saved">{moved ? `Leave movement #${moved.id} in ${formatMonth(moved.month)}` : 'Keep saved movements and skip this draft'}</option>
+                          <option value="saved">{moved ? `Leave movement ID ${moved.id} in ${formatMonth(moved.month)}` : 'Keep saved movements and skip this draft'}</option>
                           {candidates.map(candidate => (
                             <option key={candidate.id} value={candidate.id}
                               disabled={choice !== candidate.id && selectedTargets.has(candidate.id)}>
-                              {`Apply draft edits to #${candidate.id} · ${candidate.amount} ${candidate.currency} · ${candidate.account || candidate.counterparty}`}
+                              {`Apply draft edits to ID ${candidate.id} · ${candidate.amount} ${candidate.currency} · ${candidate.account || candidate.counterparty}`}
                             </option>
                           ))}
                           <option value="mine">Save as separate movement</option>
@@ -611,7 +612,7 @@ export function FlowPeriodModal({
                 const options = matchingNew
                   ? ([['mine', 'Keep both movements', matchingNew], ['saved', 'Use the saved movement', saved]] as const)
                   : ([['mine', 'My changes', mine], ['saved', 'Saved changes', saved]] as const);
-                const title = matchingNew ? 'A saved movement matches your new draft' : `Movement #${id}`;
+                const title = matchingNew ? 'A saved movement matches your new draft' : `Movement ID ${id}`;
                 return (
                   <fieldset key={id} className="mb-4">
                     <legend>{title}</legend>

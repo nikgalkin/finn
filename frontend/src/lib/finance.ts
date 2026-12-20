@@ -196,15 +196,21 @@ export const convertAmount = (
 };
 
 /** Only the stored reference currency may have an implicit rate of 1. */
+export const missingHistoricalRates = (from: string, to: string, snapshot: ParsedSnapshot) => {
+  if (from === to) return [];
+  const rates = snapshot.data.sourceRates || snapshot.data.rates;
+  const reference = rates[from] === undefined || rates[to] === undefined
+    ? inferRateReferenceCurrency(rates) : undefined;
+  return [from, to].filter(currency => {
+    const rate = rates[currency] === undefined && currency === reference ? 1 : Number(rates[currency]);
+    return !Number.isFinite(rate) || rate <= 0;
+  });
+};
+
 export const convertHistoricalAmount = (amount: number, from: string, to: string, snapshot?: ParsedSnapshot) => {
   if (from === to) return amount;
-  if (!snapshot) return NaN;
-  const rates = snapshot.data.sourceRates || snapshot.data.rates;
-  const reference = inferRateReferenceCurrency(rates);
-  return [from, to].every(currency => {
-    const rate = rates[currency] === undefined && currency === reference ? 1 : Number(rates[currency]);
-    return Number.isFinite(rate) && rate > 0;
-  }) ? convertAmount(amount, from, to, rates) : NaN;
+  if (!snapshot || missingHistoricalRates(from, to, snapshot).length) return NaN;
+  return convertAmount(amount, from, to, snapshot.data.sourceRates || snapshot.data.rates);
 };
 
 export const orientExchangeRate = (

@@ -6,6 +6,11 @@ Enable Cash Flow in **Settings** when you want to record incoming, outgoing, and
 
 A movement can also carry a balance tag of its own. Leave it on **Auto** to derive the tag from the balances of the chosen account; pick a tag when that guess is wrong, when the account holds several tags at once, or when the money belongs to a tag you cannot express through an account. Movements that reach neither a tag nor a known account are reported as a separate reconciliation line in Portfolio Analytics rather than counted as somebody's earnings.
 
+Every saved movement shows its ID in the journal’s **ID** column and beside **Type** in the
+period editor. New and copied movements receive their own IDs when you save them.
+For transfers and exchanges, the same ID appears under the month in **Average Purchase Price**.
+Within a month, the calculator processes lower IDs first.
+
 ## How Cash Flow relates to snapshots
 
 A snapshot records the balances you enter. Cash Flow records movements that help explain the difference between snapshots. Adding, editing, importing or deleting a movement leaves saved balances and drafts unchanged. Finn never uses journal entries to prefill a new snapshot.

@@ -111,6 +111,9 @@ export const formatFlowNumber = (value: number) => {
 
 export const formatFullFlowNumber = (value: number) => formatFullNumber(value, FLOW_FRACTION_DIGITS_CAP);
 
+export const formatPurchasePrice = (value: number | null) =>
+  value === null ? '—' : formatFullNumber(value, value < 1 ? FLOW_FRACTION_DIGITS_CAP : 2);
+
 export const formatSpendingMonths = (value: number) => {
   const months = formatFullNumber(value, 1);
   return `${months} ${months === '1' ? 'month' : 'months'}`;

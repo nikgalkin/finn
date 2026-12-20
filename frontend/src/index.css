@@ -4751,14 +4751,36 @@ main > .page-loader { animation: none; }
 
 .cash-flow-period-table { table-layout: fixed; }
 
-.cash-flow-period-table col:nth-child(1) { width: 14%; }
-.cash-flow-period-table col:nth-child(2) { width: 21%; }
-.cash-flow-period-table col:nth-child(3) { width: 12%; }
-.cash-flow-period-table col:nth-child(4) { width: 19%; }
-.cash-flow-period-table col:nth-child(5) { width: 27%; }
-.cash-flow-period-table col:nth-child(6) { width: 7%; }
+.cash-flow-period-table col:nth-child(2) { width: 114px; }
+.cash-flow-period-table col:nth-child(3) { width: 21%; }
+.cash-flow-period-table col:nth-child(4) { width: 12%; }
+.cash-flow-period-table col:nth-child(6) { width: 27%; }
+.cash-flow-period-table col:nth-child(7) { width: 7%; }
 
 .cash-flow-period-table td:last-child { padding-left: 4px; }
+
+.cash-flow-period-table th:first-child,
+.cash-flow-period-table td:first-child { padding-right: 8px; }
+
+.cash-flow-period-table .cash-flow-entry-id { white-space: nowrap; }
+
+.cash-flow-type-label,
+.cash-flow-movement-label { display: flex; align-items: center; gap: 6px; }
+.cash-flow-movement-label { font-size: 13px; font-weight: 600; }
+.cash-flow-movement-label svg { flex-shrink: 0; }
+
+.cash-flow-journal-id-column,
+.cash-flow-entry-id {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.cash-flow-entry-id {
+  display: block;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
 
 @media (max-width: 1050px) {
   .cash-flow-filter-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
@@ -5084,11 +5106,26 @@ main > .page-loader { animation: none; }
   font-size: 13px;
 }
 
-.purchase-price-toolbar > span { margin-left: auto; line-height: 36px; }
+.purchase-price-toolbar > span { margin-left: auto; line-height: 38px; }
 .purchase-price-field { display: grid; gap: 6px; }
 .purchase-price-field label { font-weight: 700; }
 .purchase-price-group { width: min(280px, 100%); }
 .purchase-price-currency { width: min(156px, 100%); }
+.purchase-price-rate-source { justify-items: end; }
+.purchase-price-rate-gaps { display: block; padding: 0; }
+.purchase-price-rate-gaps > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.purchase-price-rate-gaps > summary::-webkit-details-marker { display: none; }
+.purchase-price-rate-gaps > summary svg { flex-shrink: 0; }
+.purchase-price-rate-gaps > summary strong { flex: 1; }
+.purchase-price-rate-gaps[open] > summary svg:last-child { transform: rotate(180deg); }
+.purchase-price-rate-gaps > div { padding: 0 12px 10px 37px; }
 
 .purchase-price-table-scroll {
   overflow-x: auto;
@@ -5126,12 +5163,23 @@ main > .page-loader { animation: none; }
 .purchase-price-asset[aria-expanded='true'] svg { transform: rotate(180deg); }
 .purchase-price-breakdown { min-width: 0; margin-top: 16px; padding: 12px; border: 1px solid var(--glass-border); border-radius: 10px; }
 .purchase-price-breakdown h3, .purchase-price-breakdown h4 { margin: 0; font-size: inherit; }
-.purchase-price-coverage { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; }
-.purchase-price-coverage span { color: var(--text-secondary); }
+.purchase-price-explanation {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  background: rgba(var(--accent-rgb), 0.07);
+  border-left: 2px solid var(--accent);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.purchase-price-explanation strong { color: var(--text-primary); }
 .purchase-price-source-group { margin-top: 12px; }
 .purchase-price-source-group h4 { margin-bottom: 6px; }
 .purchase-price-source-group > .purchase-price-table-scroll { max-height: 240px; overflow: auto; }
+.purchase-price-source-table { min-width: 730px; }
+.purchase-price-source-table thead { position: sticky; top: 0; background: rgb(var(--surface-rgb)); }
 .purchase-price-source-table tr > :nth-child(2) { text-align: left; }
+.purchase-price-source-table td:nth-child(n + 3) { white-space: nowrap; }
 .purchase-price-source-table small { white-space: pre-line; overflow-wrap: anywhere; }
 .purchase-price-source-table a { color: var(--accent); text-underline-offset: 3px; }
 .purchase-price-chart-stack {
@@ -5150,6 +5198,9 @@ main > .page-loader { animation: none; }
 .purchase-price-chart-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
 .purchase-price-chart-heading span { color: var(--text-secondary); font-size: 12px; }
 .purchase-price-note { margin: 12px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.purchase-price-note summary { cursor: pointer; width: fit-content; }
+.purchase-price-note summary:hover { color: var(--text-primary); }
+.purchase-price-note p { margin: 6px 0 0; }
 
 /* Financial calculators */
 
