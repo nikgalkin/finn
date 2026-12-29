@@ -195,10 +195,11 @@ func (f *finnMCP) getSnapshot(ctx context.Context, req *mcp.CallToolRequest, inp
 		return nil, output, fmt.Errorf("decode snapshot %s: %w", output.Month, err)
 	}
 	var settings organizationSettings
-	if f.anonymize {
-		if err := readMasterData(ctx, f.db, &settings); err != nil {
-			return nil, mcpSnapshot{}, err
-		}
+	if err := readMasterData(ctx, f.db, &settings); err != nil {
+		return nil, mcpSnapshot{}, err
+	}
+	if err := settings.resolveNames(&snapshot); err != nil {
+		return nil, mcpSnapshot{}, err
 	}
 	names, err := settings.accountNames(f.session(req.Session).aliases)
 	if err != nil {

@@ -53,6 +53,20 @@ func (f *finnMCP) listCategories(ctx context.Context, req *mcp.CallToolRequest, 
 	return nil, mcpCategoryList{Categories: names.categories.list()}, nil
 }
 
+func (s organizationSettings) resolveNames(snapshot *financialSnapshotData) error {
+	names := s.Organizations.names()
+	for i, org := range snapshot.Organizations {
+		if id, ok := org.ID.(float64); ok {
+			name, found := names[int64(id)]
+			if !found || id != float64(int64(id)) {
+				return errors.New("invalid organization reference")
+			}
+			snapshot.Organizations[i].Name = name
+		}
+	}
+	return nil
+}
+
 func (f *finnMCP) listAccounts(ctx context.Context, req *mcp.CallToolRequest, input mcpListAccountsInput) (*mcp.CallToolResult, mcpAccountList, error) {
 	var settings organizationSettings
 	if err := readMasterData(ctx, f.db, &settings); err != nil {
@@ -79,6 +93,9 @@ func (f *finnMCP) listAccounts(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, mcpAccountList{}, err
 	}
 	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if err := settings.resolveNames(&snapshot); err != nil {
+		return nil, mcpAccountList{}, err
+	}
 	for _, org := range snapshot.Organizations {
 		name := strings.TrimSpace(org.Name)
 		if name == "" {

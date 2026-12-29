@@ -5,7 +5,8 @@ import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useEscapeToDashboard } from '../hooks/useEscapeToDashboard';
 import { fetchFlowEntries, readFlowError } from '../lib/flowApi';
-import { API_URL, getTagColor } from '../types';
+import { apiFetch } from '../lib/api';
+import { getTagColor } from '../types';
 import type { FlowDirection, FlowEntry } from '../types';
 import { calculateFlowTax, copyFlowPeriodEntries, formatTransferRate, groupFlowsByMonth, sortFlowEntries, summarizeFlowEntries, updateFlowJournal } from '../lib/cashFlow';
 import type { FlowPeriodSeed } from '../lib/cashFlow';
@@ -327,7 +328,7 @@ export default function CashFlow() {
     setCsvImporting(true);
     setCsvImportError('');
     try {
-      const response = await fetch(`${API_URL}/flows/import`, {
+      const response = await apiFetch('/flows/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entries: csvPreview.entries, allowDuplicates: csvImportDuplicates })
@@ -356,7 +357,7 @@ export default function CashFlow() {
     setCommentSaving(true);
     setCommentError('');
     try {
-      const response = await fetch(`${API_URL}/flows/${entry.id}/comment`, {
+      const response = await apiFetch(`/flows/${entry.id}/comment`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ originalText: (latest ?? entry).comment, text })
@@ -386,7 +387,7 @@ export default function CashFlow() {
     if (!window.confirm(`Delete ${description}?`)) return;
     setError('');
     try {
-      const response = await fetch(`${API_URL}/flows/${entry.id}`, { method: 'DELETE' });
+      const response = await apiFetch(`/flows/${entry.id}`, { method: 'DELETE' });
       if (!response.ok) throw new Error(await readFlowError(response));
       setEntries(previous => previous.filter(item => item.id !== entry.id));
     } catch (deleteError) {

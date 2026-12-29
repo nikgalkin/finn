@@ -8,7 +8,7 @@ import { HotkeysHelpModal } from './pages/components/HotkeysHelpModal';
 import { getNavigationHotkey, isTextInputTarget } from './lib/hotkeys';
 import { AppFooter } from './pages/components/AppFooter';
 import { PageLoader } from './pages/components/PageLoader';
-import { API_URL } from './types';
+import { apiFetch } from './lib/api';
 import { useSettings } from './hooks/useSettings';
 import { pruneExpiredSnapshotDrafts } from './lib/snapshotDraftStorage';
 import { requestUnsavedNavigation } from './lib/unsavedNavigation';
@@ -99,12 +99,16 @@ function App() {
     setShuttingDown(true);
     try {
       const suffix = skipBackup ? '?skip_backup=true' : '';
-      const response = await fetch(`${API_URL}/shutdown${suffix}`, { method: 'POST' });
+      const response = await apiFetch(`/shutdown${suffix}`, { method: 'POST' });
       const payload = await response.json() as { status?: string; backup?: BackupReport; error?: string };
 
       if (!response.ok) {
         setShuttingDown(false);
         const report = payload.backup;
+        if (!report) {
+          alert(payload.error || 'Failed to shut down the server.');
+          return;
+        }
         const failedTargets = report?.targets
           ?.filter(target => target.status === 'failed')
           .map(target => `${target.name}: ${target.error || 'unknown error'}`)
@@ -122,7 +126,7 @@ function App() {
     } catch (error) {
       console.error(error);
       setShuttingDown(false);
-      alert('Failed to shut down the server.');
+      alert(error instanceof Error ? error.message : 'Failed to shut down the server.');
     }
   };
 

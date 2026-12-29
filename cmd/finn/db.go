@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -73,6 +74,27 @@ func isolatedDemoDatabasePath(cfg *Config) (string, error) {
 	return path, nil
 }
 
+const insertDatabaseIDSQL = `INSERT INTO settings(key, value)
+	VALUES ('database_id', json_quote(lower(hex(randomblob(16)))))`
+
+// Persist one random ID per database. Include the file path in the browser
+// scope so even a copy of the same database has separate local drafts.
+func databaseScope(db *sql.DB, demo bool) (string, error) {
+	if _, err := db.Exec(insertDatabaseIDSQL + " ON CONFLICT(key) DO NOTHING"); err != nil {
+		return "", err
+	}
+	var id, path string
+	if err := db.QueryRow(`SELECT value, file FROM settings, pragma_database_list
+		WHERE key='database_id' AND name='main'`).Scan(&id, &path); err != nil {
+		return "", err
+	}
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+path)))
+	if demo {
+		scope = "demo-" + scope
+	}
+	return scope, nil
+}
+
 func initDB(cfg *Config, isDemo bool) *sql.DB {
 	dbPath := activeDatabasePath(cfg, isDemo)
 	log.Printf("ℹ️  DB: Connecting to SQLite storage: %s\n", dbPath)
@@ -104,6 +126,16 @@ func initDatabaseAt(dbPath string, isDemo bool) *sql.DB {
 		log.Printf("✅ DB: Applied migration %03d (%s).\n", migration.version, migration.name)
 	}
 
+	if !isDemo {
+		// Only the application seeds a new workspace. An explicitly empty list stays empty.
+		if _, err := db.Exec(`INSERT INTO organizations(name,sort_order)
+			SELECT name, position FROM (
+				SELECT 'AlfaBank' name, 0 position UNION ALL SELECT 'KapitalBank', 1 UNION ALL SELECT 'Cash', 2)
+			WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='master_data')
+			  AND NOT EXISTS(SELECT 1 FROM organizations) AND NOT EXISTS(SELECT 1 FROM snapshots)`); err != nil {
+			log.Fatalf("initialize organization defaults: %v", err)
+		}
+	}
 	if isDemo {
 		var count int
 		err := db.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&count)
@@ -286,7 +318,15 @@ func runMigrations(db *sql.DB) ([]appliedMigration, error) {
 			tx.Rollback()
 			continue
 		}
-		if _, err := tx.Exec(string(migrationSQL)); err != nil {
+		// TODO: Retire migrateOrganizations in the first release after 2027-03-21.
+		// Keep 009_organizations.sql for new databases. Reject older populated
+		// databases (including restores) before marking 009 applied.
+		if version == 9 {
+			err = migrateOrganizations(tx, string(migrationSQL))
+		} else {
+			_, err = tx.Exec(string(migrationSQL))
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return nil, fmt.Errorf("apply %s: %w", entry.Name(), err)
 		}

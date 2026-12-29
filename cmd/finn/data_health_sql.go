@@ -7,6 +7,8 @@ SELECT
   s.id AS snapshot_id,
   s.month,
   CAST(o.key AS INTEGER) + 1 AS organization_number,
+  json_extract(CASE WHEN o.type='object' THEN o.value END, '$.id') AS organization_id,
+  (SELECT name FROM organizations WHERE id=json_extract(CASE WHEN o.type='object' THEN o.value END, '$.id')) AS name,
   o.value AS organization
 FROM snapshots AS s
 JOIN json_each(
@@ -195,9 +197,8 @@ FROM snapshots
 WHERE json_valid(data) = 1
   AND COALESCE(json_type(data, '$.organizations'), '') <> 'array'
 ORDER BY month, id;`
-	case "snapshot_organization_invalid", "snapshot_organization_id_missing",
-		"snapshot_organization_name_missing", "snapshot_organization_id_duplicate",
-		"organization_name_inconsistent":
+	case "snapshot_organization_unknown", "snapshot_organization_invalid", "snapshot_organization_id_missing",
+		"snapshot_organization_name_missing", "snapshot_organization_id_duplicate":
 		query = snapshotOrganizationsSQL
 	case "snapshot_balances_invalid", "snapshot_balance_invalid",
 		"snapshot_balance_currency_missing", "snapshot_balance_rate_missing",

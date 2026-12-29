@@ -1,4 +1,4 @@
-import { API_URL } from '../types';
+import { apiFetch } from './api';
 
 type SqlColumn = {
   name: string;
@@ -80,7 +80,7 @@ export class SqlConsoleError extends Error {
 }
 
 export const fetchSqlSchema = async (): Promise<SqlTable[]> => {
-  const response = await fetch(`${API_URL}/sql/schema`);
+  const response = await apiFetch('/sql/schema');
   if (!response.ok) {
     throw new Error(`Failed to load the database schema (${response.status}).`);
   }
@@ -93,7 +93,7 @@ export const executeSql = async (
   mode: 'dry_run' | 'apply',
   skipBackup = false
 ): Promise<SqlExecResponse> => {
-  const response = await fetch(`${API_URL}/sql/exec`, {
+  const response = await apiFetch('/sql/exec', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sql, mode, skipBackup })

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -121,10 +122,14 @@ func TestSnapshotRecoveryCreatesASeparateSnapshotWithoutOverwriting(t *testing.T
 	if response := toolsRequest(t, router, http.MethodPost, "/api/snapshots", draft); response.Code != http.StatusOK {
 		t.Fatalf("recover in a free month = %d: %s", response.Code, response.Body)
 	}
+	storedDraft, err := snapshotJSON(draft.Data, map[int64]string{1: "Bank"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var id int64
 	var duration int
-	err := db.QueryRow("SELECT id, data, duration_seconds FROM snapshots WHERE month = ?", draft.Month).Scan(&id, &savedData, &duration)
-	if err != nil || savedData != draft.Data || duration != draft.DurationSeconds || id == snapshot.ID {
+	err = db.QueryRow("SELECT id, data, duration_seconds FROM snapshots WHERE month = ?", draft.Month).Scan(&id, &savedData, &duration)
+	if err != nil || savedData != storedDraft || duration != draft.DurationSeconds || id == snapshot.ID {
 		t.Fatalf("recovered snapshot = id %d, data %s, duration %d (%v)", id, savedData, duration, err)
 	}
 }
@@ -211,7 +216,7 @@ func TestCORSOnlyAnswersLoopbackOrigins(t *testing.T) {
 func TestAPIRejectsForeignOrigins(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	setupAPI(router, nil, func() {}, func() BackupReport {
+	setupAPI(router, nil, "test", func() {}, func() BackupReport {
 		return BackupReport{Status: backupStatusSkipped}
 	})
 
@@ -260,7 +265,7 @@ func TestShutdownBackup(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var backupRan, shutdownRequested bool
 				router := gin.New()
-				setupAPI(router, nil, func() { shutdownRequested = true }, func() BackupReport {
+				setupAPI(router, nil, "test", func() { shutdownRequested = true }, func() BackupReport {
 					backupRan = true
 					return BackupReport{Status: tc.status}
 				})
@@ -283,4 +288,104 @@ func TestShutdownBackup(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDatabaseScope(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "personal.db")
+	db := newMigratedTestDB(t, path)
+	scope, err := databaseScope(db, false)
+	if err != nil || scope == "" || strings.Contains(scope, path) {
+		t.Fatalf("scope %q: %v", scope, err)
+	}
+	before, err := databaseFingerprint(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = newMigratedTestDB(t, path)
+	if again, err := databaseScope(db, false); err != nil || again != scope {
+		t.Fatalf("scope changed on restart: %q, %v", again, err)
+	}
+	if after, err := databaseFingerprint(db); err != nil || before != after {
+		t.Fatalf("fingerprint changed on restart: %v", err)
+	}
+	if settings, err := loadPortableSettings(db); err != nil || len(settings) != 0 {
+		t.Fatalf("database ID leaked to export: %v, %v", settings, err)
+	}
+	demo, err := databaseScope(db, true)
+	if err != nil || !strings.HasPrefix(demo, "demo-") || demo == scope {
+		t.Fatalf("demo scope: %q, %v", demo, err)
+	}
+	other := newMigratedTestDB(t, ":memory:")
+	var id string
+	if err := db.QueryRow("SELECT value FROM settings WHERE key='database_id'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Exec("INSERT INTO settings VALUES ('database_id', ?)", id); err != nil {
+		t.Fatal(err)
+	}
+	if clone, err := databaseScope(other, false); err != nil || clone == scope {
+		t.Fatalf("copy shares scope: %q, %v", clone, err)
+	}
+
+	router := gin.New()
+	setupAPI(router, db, scope, nil, nil)
+	response := toolsRequest(t, router, "GET", "/api/settings", nil)
+	var result struct{ DatabaseScope string }
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.DatabaseScope != scope {
+		t.Fatalf("wrong scope: %s", response.Body)
+	}
+	if _, err := db.Exec("INSERT INTO settings VALUES ('master_data', 'invalid')"); err != nil {
+		t.Fatal(err)
+	}
+	result.DatabaseScope = ""
+	response = toolsRequest(t, router, "GET", "/api/settings", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != 500 || result.DatabaseScope != scope {
+		t.Fatalf("missing scope for repair tools: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestDatabaseScopeRequiredAcrossAPI(t *testing.T) {
+	console := newTestSQLConsole(t)
+	router := gin.New()
+	router.Use(newCORSMiddleware())
+	api := setupAPI(router, console.appDB, "test", nil, nil)
+	setupToolsAPI(api, &Config{}, console.appDB, false)
+	console.registerRoutes(api)
+
+	for _, route := range router.Routes() {
+		for _, scope := range []string{"", "old-database"} {
+			if route.Method == http.MethodGet && scope == "" {
+				continue // GET /settings bootstraps the tab.
+			}
+			request := httptest.NewRequest(route.Method, route.Path, nil)
+			request.RemoteAddr = "127.0.0.1:41000"
+			if scope != "" {
+				request.Header.Set(databaseHeader, scope)
+			}
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusPreconditionFailed {
+				t.Errorf("%s %s scope %q: got %d", route.Method, route.Path, scope, recorder.Code)
+			}
+		}
+	}
+	assertQueryCount(t, console.appDB, "SELECT count(*) FROM snapshots", 2)
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/api/snapshots/2026-01", nil)
+	preflight.Header.Set("Origin", "http://localhost:5173")
+	preflight.Header.Set("Access-Control-Request-Method", "DELETE")
+	preflight.Header.Set("Access-Control-Request-Headers", databaseHeader)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, preflight)
+	if response.Code != http.StatusNoContent || !strings.Contains(response.Header().Get("Access-Control-Allow-Headers"), databaseHeader) {
+		t.Fatalf("database header not allowed by CORS: %d %v", response.Code, response.Header())
+	}
+	deleted := toolsRequest(t, router, "DELETE", "/api/snapshots/2026-01", nil)
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("current tab delete: %d %s", deleted.Code, deleted.Body)
+	}
+	assertQueryCount(t, console.appDB, "SELECT count(*) FROM snapshots", 1)
 }

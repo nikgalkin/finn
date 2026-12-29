@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Coins, FlaskConical, GripVertical, Save, Plus, RefreshCw, RotateCcw, Trash2, TrendingUp, Wallet } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { API_URL, getCurrencyColor } from '../types';
+import { apiFetch } from '../lib/api';
+import { getCurrencyColor } from '../types';
 import type { CashFlowSettings, ConfiguredOrganization, Snapshot } from '../types';
 import { aliasRows, serializeAliasRows, flowSourceRows, serializeFlowSources, type AliasRow, type FlowSourceRow } from '../lib/cashFlowSettings';
 import { isValidCountryCode } from '../lib/countries';
 import { moveActiveOrganization } from '../lib/settingsOrganizationOrder';
-import { normalizeOrganizations, mcpAliasErrors } from '../lib/organizationSettings';
+import { mergeAssignedOrganizationIds, normalizeOrganizations, mcpAliasErrors } from '../lib/organizationSettings';
 import { serializeSettingsForComparison } from '../lib/settingsComparison';
 import { SETTINGS_UPDATED_EVENT, useSettings } from '../hooks/useSettings';
 import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
@@ -188,7 +189,7 @@ const CurrencyField = ({ allowNone, currencies, description, label, onChange, ro
 };
 
 export default function Settings() {
-  const { settings: storedSettings, loading } = useSettings();
+  const { settings: storedSettings, loading, error } = useSettings();
   const savedSettings = useMemo(() => ({
     ...storedSettings,
     sourceRows: flowSourceRows(storedSettings.cashFlow),
@@ -213,6 +214,7 @@ export default function Settings() {
     sources: null,
     categories: null
   });
+  const nextOrganizationId = useRef(-1);
   const pendingScroll = useRef<ScrollableSettingsListKey | null>(null);
   const isDirty = useMemo(() => (
     draftSettings !== null && serializeSettingsForComparison(draftSettings) !== serializeSettingsForComparison(savedSettings)
@@ -289,7 +291,7 @@ export default function Settings() {
     const normalizedCurrencies = settings.currencies.map(normalizeCurrencyCode);
     const baseCurrency = normalizeCurrencyCode(settings.baseCurrency || 'RUB');
     const secondaryCurrency = normalizeCurrencyCode(settings.secondaryCurrency || '');
-    const { sourceRows, categoryRows, ...appSettings } = settings;
+    const { sourceRows, categoryRows, directoryRevision, ...appSettings } = settings;
     const categorySettings = serializeAliasRows(categoryRows);
     const normalizedSettings = {
       ...appSettings,
@@ -315,18 +317,36 @@ export default function Settings() {
     };
     setSaving(true);
     try {
-      const response = await fetch(`${API_URL}/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: JSON.stringify(normalizedSettings) })
+      const submit = async (confirmRename?: string) => {
+        const response = await apiFetch('/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: JSON.stringify(normalizedSettings), directoryRevision, confirmRename })
+        });
+        const result = await response.json();
+        if (response.status === 409 && result.code === 'confirm_rename' && !confirmRename) return result;
+        if (!response.ok) throw new Error(result.error || 'Failed to save settings.');
+        return result;
+      };
+      let result = await submit();
+      if (result.code === 'confirm_rename') {
+        if (!window.confirm('Rename the associated accounts in ' + result.count + ' Cash Flow entries? Both sides of transfers will be updated.')) return;
+        result = await submit(result.token);
+      }
+      const saved = { ...JSON.parse(result.value), directoryRevision: result.directoryRevision };
+      window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: saved }));
+      setDraftSettings(current => {
+        if (!current || current === draftSettings) return null;
+        // Preserve edits typed during the request along with the IDs assigned by SQLite.
+        return {
+          ...current,
+          directoryRevision: saved.directoryRevision,
+          organizations: mergeAssignedOrganizationIds(current.organizations, settings.organizations, saved.organizations)
+        };
       });
-      if (!response.ok) throw new Error('Failed to save settings.');
-      window.dispatchEvent(new CustomEvent(SETTINGS_UPDATED_EVENT, { detail: normalizedSettings }));
-      // A draft changed since submission still needs to be saved.
-      setDraftSettings(current => current === draftSettings ? null : current);
       alert('Settings saved!');
-    } catch {
-      alert('Failed to save');
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Failed to save settings.');
     } finally {
       setSaving(false);
     }
@@ -411,28 +431,25 @@ export default function Settings() {
 
   const addOrganization = () => {
     pendingScroll.current = 'organizations';
-    setSettings({ ...settings, organizations: [...settings.organizations, { name: '' }] });
+    setSettings({ ...settings, organizations: [...settings.organizations, { id: nextOrganizationId.current--, name: '' }] });
   };
 
   const requestArchiveOrganization = (index: number) => {
     const organization = settings.organizations[index];
     setArchiveImpact({ index, loading: true, error: '', snapshotCount: 0, latestNonZeroBalances: [] });
 
-    fetch(`${API_URL}/snapshots`)
+    apiFetch('/snapshots')
       .then(response => {
         if (!response.ok) throw new Error('Could not check the latest snapshot. Nothing was archived.');
         return response.json() as Promise<Snapshot[]>;
       })
       .then(snapshots => {
-        const normalizedName = normalizeListValue(organization.name);
         const parsed = (snapshots || []).map(snapshot => ({ ...snapshot, parsedData: JSON.parse(snapshot.data) }));
         const snapshotCount = parsed.filter(snapshot => (
-          snapshot.parsedData.organizations?.some((item: { name?: string }) => normalizeListValue(item.name || '') === normalizedName)
+          snapshot.parsedData.organizations?.some((item: { id: number }) => item.id === organization.id)
         )).length;
         const latestSnapshot = parsed.reduce((latest, snapshot) => !latest || snapshot.month > latest.month ? snapshot : latest, parsed[0]);
-        const latestOrganization = latestSnapshot?.parsedData.organizations?.find((item: { name?: string }) => (
-          normalizeListValue(item.name || '') === normalizedName
-        ));
+        const latestOrganization = latestSnapshot?.parsedData.organizations?.find((item: { id: number }) => item.id === organization.id);
         const latestNonZeroBalances = (latestOrganization?.balances || [])
           .filter((balance: { amount?: number | string }) => Number(balance.amount || 0) !== 0)
           .map((balance: { amount?: number | string; currency?: string }) => `${balance.currency || ''} ${Number(balance.amount).toLocaleString('en-US')}`.trim());
@@ -807,6 +824,7 @@ export default function Settings() {
   );
 
   if (loading) return <PageLoader label="Loading settings" />;
+  if (error) return <p role="alert">{error.message}</p>;
 
   return (
     <div className="settings-page" data-unsaved-changes={isDirty ? 'true' : undefined}>

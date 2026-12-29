@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
 )
 
 type organizationSettings struct {
-	Organizations []configuredOrganization `json:"organizations"`
+	Organizations directory `json:"organizations"`
 }
 
 type mcpSettings struct {
@@ -22,21 +21,6 @@ type mcpSettings struct {
 		MCPCategoryAliases map[string]string  `json:"mcpCategoryAliases"`
 		TaxRates           map[string]float64 `json:"taxRates"`
 	} `json:"cashFlow"`
-}
-
-type configuredOrganization struct {
-	Name       string `json:"name"`
-	ArchivedAt string `json:"archivedAt"`
-	MCPAlias   string `json:"mcpAlias"`
-}
-
-// Old settings stored names as strings.
-func (org *configuredOrganization) UnmarshalJSON(raw []byte) error {
-	if len(raw) > 0 && raw[0] == '"' {
-		return json.Unmarshal(raw, &org.Name)
-	}
-	type fields configuredOrganization
-	return json.Unmarshal(raw, (*fields)(org))
 }
 
 func aliasKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { API_URL, type AppSettings, type Snapshot, type SnapshotDraftData } from '../../types';
+import { apiFetch } from '../../lib/api';
+import type { AppSettings, Snapshot, SnapshotDraftData } from '../../types';
 import { useSettings } from '../../hooks/useSettings';
+import { copySnapshotOrganizations } from '../../lib/draftOrganizations';
 import { normalizeRates } from '../../lib/finance';
 import { monthAfterLatestSnapshot } from '../../lib/snapshotMonth';
 
@@ -13,53 +15,26 @@ const getCurrentMonth = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
 
-export const stripCommentsFromSnapshot = (snapshotData: SnapshotDraftData): SnapshotDraftData => ({
-  ...snapshotData,
-  comment: '',
-  organizations: snapshotData.organizations.map(org => ({
-    ...org,
-    comment: '',
-    balances: org.balances.map(balance => ({ ...balance, comment: '', tags: balance.tags || [] }))
-  }))
-});
+const readSnapshotResponse = async (response: Response) => {
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || 'Failed to load snapshot.');
+  return body;
+};
 
-const withNormalizedSnapshotData = (
-  snapshotData: SnapshotDraftData,
-  settings: AppSettings,
-  refreshOrganizationMetadata = false,
-  excludeArchived = false
-): SnapshotDraftData => ({
-  ...snapshotData,
-  rates: normalizeRates(snapshotData.rates || {}, settings.baseCurrency || 'RUB'),
-  organizations: (snapshotData.organizations || [])
-    .filter(org => {
-      if (!excludeArchived) return true;
-      const configured = settings.organizations.find(organization => (
-        organization.name.trim().toLocaleLowerCase() === org.name.trim().toLocaleLowerCase()
-      ));
-      return !configured?.archivedAt;
-    })
-    .map(org => {
-      const configured = settings.organizations.find(organization => (
-        organization.name.trim().toLocaleLowerCase() === org.name.trim().toLocaleLowerCase()
-      ));
-      return {
-        ...org,
-        country: refreshOrganizationMetadata ? configured?.country || org.country : org.country || configured?.country,
-        balances: org.balances.map(balance => ({ ...balance, tags: balance.tags || [] }))
-      };
-    })
-});
-
-const parseSnapshotData = (
-  snapshot: Snapshot,
-  settings: AppSettings,
-  refreshOrganizationMetadata = false,
-  excludeArchived = false
-) => withNormalizedSnapshotData(JSON.parse(snapshot.data), settings, refreshOrganizationMetadata, excludeArchived);
+const parseSnapshotData = (snapshot: Snapshot, settings: AppSettings): SnapshotDraftData => {
+  const data: SnapshotDraftData = JSON.parse(snapshot.data);
+  return {
+    ...data,
+    rates: normalizeRates(data.rates || {}, settings.baseCurrency || 'RUB'),
+    organizations: (data.organizations || []).map(org => ({
+      ...org,
+      balances: org.balances.map(balance => ({ ...balance, tags: balance.tags || [] }))
+    }))
+  };
+};
 
 export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: UseSnapshotEditorDataProps) {
-  const { settings, loading: settingsLoading } = useSettings();
+  const { settings, databaseScope, loading: settingsLoading, error: settingsError } = useSettings();
   const [currentMonth, setCurrentMonth] = useState(() => (isNew || isCopy ? getCurrentMonth() : ''));
   const [originalMonth, setOriginalMonth] = useState('');
   const [snapshotRevision, setSnapshotRevision] = useState<string | null>(null);
@@ -67,13 +42,15 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
   const [data, setData] = useState<SnapshotDraftData>(initialSnapshotData);
   const [durationSeconds, setDurationSeconds] = useState(0);
   const [latestSnapshot, setLatestSnapshot] = useState<SnapshotDraftData | null>(null);
+  const [loadError, setLoadError] = useState<string>();
   const [snapshotLoading, setSnapshotLoading] = useState(true);
 
   useEffect(() => {
-    if (settingsLoading) return;
+    if (!databaseScope) return;
     let cancelled = false;
 
     const load = async () => {
+      setLoadError(undefined);
       setSnapshotLoading(true);
       setLatestSnapshot(null);
       setDurationSeconds(0);
@@ -88,30 +65,30 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
 
           if (sourceMonth) {
             const [snapshot, snapshots]: [Snapshot, Snapshot[]] = await Promise.all([
-              fetch(`${API_URL}/snapshots/${sourceMonth}`).then(res => res.json()),
-              fetch(`${API_URL}/snapshots`).then(res => res.json())
+              apiFetch(`/snapshots/${sourceMonth}`).then(readSnapshotResponse),
+              apiFetch('/snapshots').then(readSnapshotResponse)
             ]);
             if (!cancelled && snapshot.data) {
-              setData(stripCommentsFromSnapshot(parseSnapshotData(snapshot, settings, true, true)));
+              const source = parseSnapshotData(snapshot, settings);
+              setData({ ...source, comment: '', organizations: copySnapshotOrganizations(source, settings.organizations) });
               setCurrentMonth(monthAfterLatestSnapshot(snapshots, sourceMonth) || targetMonth);
             }
           } else {
             setData(initialSnapshotData);
-            const snapshots: Snapshot[] = await fetch(`${API_URL}/snapshots`).then(res => res.json());
+            const snapshots: Snapshot[] = await apiFetch('/snapshots').then(readSnapshotResponse);
             if (!cancelled && snapshots?.length > 0) setLatestSnapshot(parseSnapshotData(snapshots[0], settings));
           }
         } else {
           setCurrentMonth(month || '');
           setOriginalMonth(month || '');
-          const response = await fetch(`${API_URL}/snapshots/${month}`);
+          const response = await apiFetch(`/snapshots/${month}`);
           if (cancelled) return;
           if (response.status === 404) {
             setMissingOnLoad(true);
             setData(initialSnapshotData);
             return;
           }
-          if (!response.ok) throw new Error('Could not load the saved snapshot.');
-          const snapshot = await response.json() as Snapshot;
+          const snapshot = await readSnapshotResponse(response) as Snapshot;
           if (!cancelled) {
             setData(parseSnapshotData(snapshot, settings));
             setDurationSeconds(snapshot.duration_seconds ?? 0);
@@ -119,7 +96,7 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
           }
         }
       } catch (error) {
-        console.error(error);
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : 'Failed to load snapshot.');
       } finally {
         if (!cancelled) setSnapshotLoading(false);
       }
@@ -127,11 +104,12 @@ export function useSnapshotEditorData({ isCopy, isNew, month, sourceMonth }: Use
 
     load();
     return () => { cancelled = true; };
-  }, [month, sourceMonth, isNew, isCopy, settings, settingsLoading]);
+  }, [month, sourceMonth, isNew, isCopy, settings, databaseScope]);
 
   return {
+    loadError: settingsError?.message || loadError,
     currentMonth, data, durationSeconds, latestSnapshot, loading: settingsLoading || snapshotLoading, originalMonth,
-    settings, settingsLoaded: !settingsLoading, snapshotRevision, missingOnLoad,
+    settings, databaseScope, settingsLoaded: !settingsLoading, snapshotRevision, missingOnLoad,
     setSnapshotRevision, setCurrentMonth, setData, setDurationSeconds
   };
 }

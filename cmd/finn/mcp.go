@@ -93,20 +93,36 @@ func openMCPDatabase(ctx context.Context, cfg *Config, demo, write bool) (*sql.D
 	return db, nil
 }
 
-type settingsReader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
 func readMasterData(ctx context.Context, db settingsReader, target any) error {
 	var raw string
 	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = 'master_data'").Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+		raw = "{}"
+	} else if err != nil {
 		return err
 	}
-	return json.Unmarshal([]byte(raw), target)
+	if err := json.Unmarshal([]byte(raw), target); err != nil {
+		return err
+	}
+	// Read-only MCP can connect to a legacy database before the app upgrades it.
+	var settings *organizationSettings
+	switch v := target.(type) {
+	case *organizationSettings:
+		settings = v
+	case *mcpSettings:
+		settings = &v.organizationSettings
+	default:
+		return nil
+	}
+	if settings.Organizations != nil {
+		return nil
+	}
+	var available bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='organizations')").Scan(&available); err != nil || !available {
+		return err
+	}
+	settings.Organizations, err = loadDirectory(ctx, db)
+	return err
 }
 
 type mcpOptions struct {

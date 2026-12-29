@@ -95,12 +95,12 @@ export function sortSnapshotOrganizations<T extends SortableOrganization>(
 
 export function reconcileSnapshotOrganizationOrder<T extends OrderableOrganization>(
   organizations: readonly T[],
-  currentOrder: readonly string[],
+  currentOrder: readonly number[],
   sort: SnapshotOrganizationSort,
   settingsOrganizationOrder: readonly string[] = [],
-): string[] {
+): number[] {
   const organizationsById = new Map(organizations.map(organization => [organization.id, organization]));
-  const retainedIds = new Set<string>();
+  const retainedIds = new Set<number>();
   const retainedOrder = currentOrder.filter(id => {
     if (!organizationsById.has(id) || retainedIds.has(id)) return false;
     retainedIds.add(id);
@@ -116,7 +116,7 @@ export function reconcileSnapshotOrganizationOrder<T extends OrderableOrganizati
 
 export function snapshotOrganizationOrderNeedsApply<T extends OrderableOrganization>(
   organizations: readonly T[],
-  currentOrder: readonly string[],
+  currentOrder: readonly number[],
   sort: SnapshotOrganizationSort,
   settingsOrganizationOrder: readonly string[] = [],
 ): boolean {

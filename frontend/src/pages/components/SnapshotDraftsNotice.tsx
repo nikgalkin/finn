@@ -3,6 +3,7 @@ import { ChevronDown, FilePenLine, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
   listSnapshotDrafts,
+  importSnapshotDraft,
   removeSnapshotDraft,
   SNAPSHOT_DRAFT_PREFIX,
   SNAPSHOT_DRAFT_TTL_DAYS,
@@ -34,8 +35,20 @@ const draftChangeLabels = (summary?: SnapshotDraftChangeSummary) => {
   ].filter((label): label is string => Boolean(label));
 };
 
-export function SnapshotDraftsNotice() {
-  const [drafts, setDrafts] = useState<SnapshotDraftSummary[]>(() => listSnapshotDrafts());
+const visibleDrafts = (scope: string) => [
+  ...listSnapshotDrafts(scope),
+  ...(scope.startsWith('demo-') ? [] : listSnapshotDrafts(null))
+];
+
+export function SnapshotDraftsNotice({ databaseScope }: { databaseScope: string }) {
+  const [drafts, setDrafts] = useState(() => visibleDrafts(databaseScope));
+
+  const handleImport = (draft: SnapshotDraftSummary) => {
+    if (!window.confirm('Finn cannot tell which database this older draft belongs to. Import it here and match organizations by name?')) return;
+    if (!importSnapshotDraft(databaseScope, draft.key)) {
+      window.alert('Could not import the draft. Check for an existing draft for the same snapshot and available browser storage.');
+    }
+  };
 
   const handleRemove = (draft: SnapshotDraftSummary) => {
     if (!window.confirm(`Delete the unsaved draft "${draft.label}"? This cannot be undone.`)) return;
@@ -43,7 +56,7 @@ export function SnapshotDraftsNotice() {
   };
 
   useEffect(() => {
-    const refresh = () => setDrafts(listSnapshotDrafts());
+    const refresh = () => setDrafts(visibleDrafts(databaseScope));
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key.startsWith(SNAPSHOT_DRAFT_PREFIX)) refresh();
     };
@@ -55,7 +68,7 @@ export function SnapshotDraftsNotice() {
       window.removeEventListener(SNAPSHOT_DRAFTS_CHANGED_EVENT, refresh);
       window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [databaseScope]);
 
   if (drafts.length === 0) return null;
 
@@ -71,7 +84,8 @@ export function SnapshotDraftsNotice() {
       </summary>
       <div className="snapshot-drafts-list">
         {drafts.map(draft => {
-          const changes = draftChangeLabels(draft.changeSummary);
+          const legacy = !draft.key.includes(':');
+          const changes = legacy ? [] : draftChangeLabels(draft.changeSummary);
           return (
             <div className="snapshot-drafts-row" key={draft.key}>
               <div className="snapshot-drafts-details">
@@ -84,7 +98,11 @@ export function SnapshotDraftsNotice() {
                 )}
               </div>
               <div className="snapshot-drafts-actions">
-                <Link className="btn" to={draft.route} state={{ restoreDraft: true }}>Continue</Link>
+                {legacy ? (
+                  <button type="button" className="btn" onClick={() => handleImport(draft)}>Import older draft</button>
+                ) : (
+                  <Link className="btn" to={draft.route} state={{ restoreDraft: true }}>Continue</Link>
+                )}
                 <button
                   type="button"
                   className="btn btn-danger"

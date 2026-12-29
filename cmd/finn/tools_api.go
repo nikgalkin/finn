@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
@@ -356,7 +357,7 @@ func loadExportMetadata(db *sql.DB) (exportMetadata, error) {
 	if err := db.QueryRow("SELECT count(*) FROM flow_entries").Scan(&metadata.FlowCount); err != nil {
 		return metadata, err
 	}
-	if err := db.QueryRow("SELECT count(*) FROM settings").Scan(&metadata.SettingsCount); err != nil {
+	if err := db.QueryRow("SELECT count(*) FROM (" + portableSettingsSQL + ")").Scan(&metadata.SettingsCount); err != nil {
 		return metadata, err
 	}
 	return metadata, nil
@@ -420,6 +421,11 @@ func exportJSONValue(raw string) any {
 }
 
 func loadPortableSnapshots(db *sql.DB, fromMonth, toMonth string) ([]portableSnapshot, error) {
+	orgs, err := loadDirectory(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	names := orgs.names()
 	clause, args := exportMonthClause(fromMonth, toMonth)
 	rows, err := db.Query(
 		"SELECT id, month, data, duration_seconds FROM snapshots"+clause+" ORDER BY month, id",
@@ -437,7 +443,10 @@ func loadPortableSnapshots(db *sql.DB, fromMonth, toMonth string) ([]portableSna
 		if err := rows.Scan(&row.ID, &row.Month, &raw, &duration); err != nil {
 			return nil, err
 		}
-		row.Data = exportJSONValue(raw)
+		row.Data, err = snapshotData(raw, names, false)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", row.Month, err)
+		}
 		if duration.Valid {
 			row.DurationSeconds = duration.Int64
 		}
@@ -446,8 +455,18 @@ func loadPortableSnapshots(db *sql.DB, fromMonth, toMonth string) ([]portableSna
 	return result, rows.Err()
 }
 
+const portableSettingsSQL = `
+	SELECT key, value FROM settings WHERE key <> 'database_id'
+	UNION ALL SELECT 'master_data', '{}'
+	WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='master_data')
+	AND EXISTS (SELECT 1 FROM organizations)`
+
 func loadPortableSettings(db *sql.DB) ([]portableSetting, error) {
-	rows, err := db.Query("SELECT key, value FROM settings ORDER BY key")
+	orgs, err := loadDirectory(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(portableSettingsSQL + " ORDER BY key")
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +477,12 @@ func loadPortableSettings(db *sql.DB) ([]portableSetting, error) {
 		var raw string
 		if err := rows.Scan(&row.Key, &raw); err != nil {
 			return nil, err
+		}
+		if row.Key == "master_data" {
+			raw, err = withDirectory(raw, orgs)
+			if err != nil {
+				return nil, err
+			}
 		}
 		row.Value = exportJSONValue(raw)
 		result = append(result, row)

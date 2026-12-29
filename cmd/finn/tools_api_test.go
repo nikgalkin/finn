@@ -19,13 +19,14 @@ func newToolsTestDatabase(t *testing.T) *sql.DB {
 	path := filepath.Join(t.TempDir(), "tools-test.db")
 	db := newMigratedTestDB(t, path)
 	if _, err := db.Exec(`
+		INSERT INTO organizations (id,name) VALUES(1,'Bank');
 		INSERT INTO settings (key, value) VALUES (
 			'master_data',
-			'{"organizations":[{"name":"Bank"}],"currencies":["RUB","USD"],"tags":["cash"],"cashFlow":{"enabled":true}}'
+			'{"currencies":["RUB","USD"],"tags":["cash"],"cashFlow":{"enabled":true}}'
 		);
 		INSERT INTO snapshots (month, data, duration_seconds) VALUES (
 			'2026-01',
-			'{"rates":{"RUB":1,"USD":80},"organizations":[{"id":"org-1","name":"Bank","balances":[{"currency":"RUB","amount":100,"tags":["cash"]}]}]}',
+			'{"rates":{"RUB":1,"USD":80},"organizations":[{"id":1,"balances":[{"currency":"RUB","amount":100,"tags":["cash"]}]}]}',
 			10
 		);
 		INSERT INTO flow_entries (
@@ -63,6 +64,9 @@ func toolsRequest(
 	}
 	request := httptest.NewRequest(method, path, &payload)
 	request.RemoteAddr = "127.0.0.1:41000"
+	if method != http.MethodGet {
+		request.Header.Set(databaseHeader, "test")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -139,7 +143,7 @@ func TestDataHealthIgnoresUnusedNonPositiveRates(t *testing.T) {
 	_, err := db.Exec(`
 		UPDATE snapshots
 		SET data = '{"rates":{"RUB":1,"USD":0},"organizations":[
-			{"id":"org-1","name":"Bank","balances":[{"currency":"RUB","amount":100}]}
+			{"id":1,"balances":[{"currency":"RUB","amount":100}]}
 		]}'
 		WHERE month = '2026-01'
 	`)
@@ -160,7 +164,7 @@ func TestDataHealthIgnoresUnusedNonPositiveRates(t *testing.T) {
 	_, err = db.Exec(`
 		UPDATE snapshots
 		SET data = '{"rates":{"RUB":1,"USD":0},"organizations":[
-			{"id":"org-1","name":"Bank","balances":[{"currency":"USD","amount":100}]}
+			{"id":1,"balances":[{"currency":"USD","amount":100}]}
 		]}'
 		WHERE month = '2026-01'
 	`)
@@ -202,7 +206,7 @@ func TestEveryDataHealthIssueHasRunnableReadOnlySQL(t *testing.T) {
 		"snapshot_organization_id_missing",
 		"snapshot_organization_name_missing",
 		"snapshot_organization_id_duplicate",
-		"organization_name_inconsistent",
+		"snapshot_organization_unknown",
 		"snapshot_balances_invalid",
 		"snapshot_balance_invalid",
 		"snapshot_balance_currency_missing",
@@ -236,6 +240,30 @@ func TestEveryDataHealthIssueHasRunnableReadOnlySQL(t *testing.T) {
 		}
 		rows.Close()
 	}
+}
+
+func TestExportCountsOnlyPortableSettings(t *testing.T) {
+	db := newToolsTestDatabase(t)
+	if _, err := databaseScope(db, false); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		metadata, err := loadExportMetadata(db)
+		if err != nil || metadata.SettingsCount != 1 {
+			t.Fatalf("settings count = %d, %v", metadata.SettingsCount, err)
+		}
+		settings, err := loadPortableSettings(db)
+		if err != nil || len(settings) != metadata.SettingsCount || settings[0].Key != "master_data" {
+			t.Fatalf("unexpected export: %v, %v", settings, err)
+		}
+	}
+	check()
+	// New databases can have a directory before the first settings save.
+	if _, err := db.Exec("DELETE FROM settings WHERE key='master_data'"); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestExportMetadataUsesFirstAndLastSnapshotForAllTime(t *testing.T) {

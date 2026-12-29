@@ -87,13 +87,14 @@ export const buildTreeDiffData = (
   const currentOrgs = current.data.organizations;
   const previousOrgs = previous ? previous.data.organizations : [];
 
-  const orgNames = new Set<string>();
-  currentOrgs.forEach(org => org.name && orgNames.add(org.name));
-  previousOrgs.forEach(org => org.name && orgNames.add(org.name));
+  const currentById = new Map(currentOrgs.map(org => [org.id, org]));
+  const previousById = new Map(previousOrgs.map(org => [org.id, org]));
+  const ids = new Set([...currentById.keys(), ...previousById.keys()]);
 
-  const tree: DiffOrgNode[] = Array.from(orgNames).map(orgName => {
-    const currentOrg = currentOrgs.find(org => org.name === orgName);
-    const previousOrg = previousOrgs.find(org => org.name === orgName);
+  const tree: DiffOrgNode[] = Array.from(ids).map(id => {
+    const currentOrg = currentById.get(id);
+    const previousOrg = previousById.get(id);
+    const orgName = currentOrg?.name ?? previousOrg!.name;
 
     const currentBalances = aggregateBalancesByCurrency(currentOrg?.balances);
     const previousBalances = aggregateBalancesByCurrency(previousOrg?.balances);

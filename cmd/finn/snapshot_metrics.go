@@ -18,6 +18,7 @@ type financialSnapshotData struct {
 }
 
 type financialOrganization struct {
+	ID       any                `json:"id,omitempty"`
 	Name     string             `json:"name"`
 	Country  string             `json:"country,omitempty"`
 	Balances []financialBalance `json:"balances"`

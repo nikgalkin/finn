@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -217,13 +218,17 @@ func scanSnapshotHealth(
 	collector *dataHealthCollector,
 	summary *dataHealthSummary,
 ) error {
+	orgs, err := loadDirectory(context.Background(), db)
+	if err != nil {
+		return err
+	}
+	names := orgs.names()
 	rows, err := db.Query("SELECT id, month, data, duration_seconds FROM snapshots ORDER BY month")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 
-	organizationNames := make(map[string]map[string]bool)
 	for rows.Next() {
 		var id int64
 		var month, raw string
@@ -295,7 +300,7 @@ func scanSnapshotHealth(
 			continue
 		}
 
-		seenIDs := make(map[string]bool)
+		seenIDs := make(map[int64]bool)
 		usedCurrencies := make(map[string]bool)
 		for index, rawOrganization := range organizations {
 			organization, ok := rawOrganization.(map[string]any)
@@ -308,35 +313,31 @@ func scanSnapshotHealth(
 				continue
 			}
 
-			organizationID, idOK := healthString(organization["id"])
-			name, nameOK := healthString(organization["name"])
-			if !idOK || organizationID == "" {
+			orgID := directoryID(organization["id"])
+			name, known := names[orgID]
+			switch {
+			case orgID == 0:
 				collector.add(
-					"snapshot_organization_id_missing", "critical", "Organizations", "Organization ID is missing",
-					"Stable organization IDs are required for comparisons between snapshots.", orgLocation,
+					"snapshot_organization_id_missing", "critical", "Organizations", "Organization ID is missing or invalid",
+					"Each organization needs a positive integer ID from the directory.", orgLocation,
 				)
-			} else {
-				if seenIDs[organizationID] {
-					collector.add(
-						"snapshot_organization_id_duplicate", "critical", "Organizations", "Organization ID is duplicated",
-						"One snapshot contains the same organization ID more than once.",
-						fmt.Sprintf("%s: %s", location, organizationID),
-					)
-				}
-				seenIDs[organizationID] = true
-				if nameOK && name != "" {
-					if organizationNames[organizationID] == nil {
-						organizationNames[organizationID] = make(map[string]bool)
-					}
-					organizationNames[organizationID][name] = true
-				}
-			}
-			if !nameOK || name == "" {
+			case seenIDs[orgID]:
+				collector.add(
+					"snapshot_organization_id_duplicate", "critical", "Organizations", "Organization ID is duplicated",
+					"One snapshot contains the same organization ID more than once.", fmt.Sprintf("%s: %d", location, orgID),
+				)
+			case !known:
+				collector.add(
+					"snapshot_organization_unknown", "critical", "Organizations", "Unknown organization ID",
+					"The snapshot references an organization missing from the directory.", fmt.Sprintf("%s: %d", orgLocation, orgID),
+				)
+			case strings.TrimSpace(name) == "":
 				collector.add(
 					"snapshot_organization_name_missing", "critical", "Organizations", "Organization name is missing",
-					"Organizations must have a visible name.", orgLocation,
+					"The organization has no visible name in the directory.", orgLocation,
 				)
 			}
+			seenIDs[orgID] = true
 
 			balances, balancesOK := organization["balances"].([]any)
 			if !balancesOK {
@@ -423,26 +424,7 @@ func scanSnapshotHealth(
 			)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for id, names := range organizationNames {
-		if len(names) <= 1 {
-			continue
-		}
-		values := make([]string, 0, len(names))
-		for name := range names {
-			values = append(values, name)
-		}
-		sort.Strings(values)
-		collector.add(
-			"organization_name_inconsistent", "warning", "Organizations", "Organization name changes for the same ID",
-			"The same stable ID is associated with multiple names across snapshots.",
-			fmt.Sprintf("%s: %s", id, strings.Join(values, " → ")),
-		)
-	}
-	return nil
+	return rows.Err()
 }
 
 func scanFlowHealth(

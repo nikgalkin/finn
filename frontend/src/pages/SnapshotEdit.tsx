@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { v4 as uuidv4 } from 'uuid';
-import { API_URL } from '../types';
+import { copySnapshotOrganizations, restoreDraftOrganizations } from '../lib/draftOrganizations';
 import type { BalanceDraft, FlowEntry, SnapshotData, SnapshotDraftData } from '../types';
 import { DraftRestoreBanner } from './components/DraftRestoreBanner';
 import { ConfirmLeaveModal } from './components/ConfirmLeaveModal';
@@ -13,14 +12,14 @@ import type { ActiveSnapshotComment } from './components/SnapshotCommentModal';
 import { SnapshotEditorHeader } from './components/SnapshotEditorHeader';
 import { FlowPeriodModal } from './components/FlowPeriodModal';
 import { useSnapshotDraft } from './hooks/useSnapshotDraft';
-import { stripCommentsFromSnapshot, useSnapshotEditorData } from './hooks/useSnapshotEditorData';
+import { useSnapshotEditorData } from './hooks/useSnapshotEditorData';
 import { useUnsavedNavigation } from '../hooks/useUnsavedNavigation';
 import { fetchFlowEntries } from '../lib/flowApi';
 import { copyFlowPeriodEntries, updateFlowJournal } from '../lib/cashFlow';
 import { fetchLatestCurrencyRates } from '../lib/exchangeRates';
 import { inferRateReferenceCurrency, normalizeRates } from '../lib/finance';
 import { normalizeSnapshotAmounts } from '../lib/snapshotAmounts';
-import { removeSnapshotDraft, type SnapshotDraft } from '../lib/snapshotDraftStorage';
+import { snapshotDraftKey, removeSnapshotDraft, type SnapshotDraft } from '../lib/snapshotDraftStorage';
 import { missingSnapshotIssue, restoredSnapshotIssue, saveSnapshotDraft, type SnapshotSaveIntent, type SnapshotSaveIssue } from '../lib/snapshotSave';
 
 const previousMonth = (month: string) => {
@@ -44,9 +43,11 @@ export default function SnapshotEdit() {
     data,
     durationSeconds,
     latestSnapshot,
+    loadError,
     loading,
     originalMonth,
     settings,
+    databaseScope,
     settingsLoaded,
     snapshotRevision,
     missingOnLoad,
@@ -56,13 +57,13 @@ export default function SnapshotEdit() {
     setDurationSeconds
   } = useSnapshotEditorData({ isCopy, isNew, month, sourceMonth });
 
-  const [activeDropdownOrgId, setActiveDropdownOrgId] = useState<string | null>(null);
+  const [activeDropdownOrgId, setActiveDropdownOrgId] = useState<number | null>(null);
 
   const [activeComment, setActiveComment] = useState<ActiveSnapshotComment | null>(null);
 
   const [fetchingRates, setFetchingRates] = useState<'latest' | 'periodStart' | null>(null);
-  const [newBalances, setNewBalances] = useState<Array<{ orgId: string; index: number }>>([]);
-  const [recentlyAddedOrgId, setRecentlyAddedOrgId] = useState<string | null>(null);
+  const [newBalances, setNewBalances] = useState<Array<{ orgId: number; index: number }>>([]);
+  const [recentlyAddedOrgId, setRecentlyAddedOrgId] = useState<number | null>(null);
   const [cashFlowEditor, setCashFlowEditor] = useState<{
     month: string;
     entries: FlowEntry[];
@@ -80,7 +81,7 @@ export default function SnapshotEdit() {
   const addOrganizationFocusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [initialDataHash, setInitialDataHash] = useState('');
   const [draftBaseline, setDraftBaseline] = useState<{ data: SnapshotDraftData; currentMonth: string } | null>(null);
-  const draftKey = isCopy ? `finn_draft_copy_${sourceMonth}` : `finn_draft_${month || 'new'}`;
+  const draftKey = snapshotDraftKey(databaseScope, isCopy ? 'copy_' + sourceMonth : month || 'new');
 
   const isDirty = useMemo(() => {
     if (!initialDataHash) return false;
@@ -109,7 +110,7 @@ export default function SnapshotEdit() {
 
   const restoreDraft = useCallback((draft: SnapshotDraft) => {
     setNewBalances([]);
-    setData(draft.data);
+    setData(restoreDraftOrganizations(draft.data, settings.organizations, draft.unscoped));
     setCurrentMonth(draft.currentMonth);
     setDurationSeconds(draft.durationSeconds);
     if (!isNew && !isCopy) {
@@ -117,10 +118,10 @@ export default function SnapshotEdit() {
       setSnapshotRevision(draft.snapshotRevision ?? '');
     }
     setDraftToRestore(null);
-  }, [isNew, isCopy, originalMonth, snapshotRevision, setData, setCurrentMonth, setDurationSeconds, setSnapshotRevision, setDraftToRestore]);
+  }, [isNew, isCopy, originalMonth, snapshotRevision, settings.organizations, setData, setCurrentMonth, setDurationSeconds, setSnapshotRevision, setDraftToRestore]);
 
   useEffect(() => {
-    if (loading || !initialDataHash || !restoreDraftOnOpen) return;
+    if (loadError || loading || !initialDataHash || !restoreDraftOnOpen) return;
 
     if (draftToRestore) restoreDraft(draftToRestore);
 
@@ -128,6 +129,7 @@ export default function SnapshotEdit() {
   }, [
     draftToRestore,
     initialDataHash,
+    loadError,
     loading,
     location.pathname,
     location.search,
@@ -241,18 +243,12 @@ export default function SnapshotEdit() {
       setSaveAsNew(true);
       setSaveIssue(null);
     }
-    const organizationNames = data.organizations
-      .map(org => org.name.trim().toLocaleLowerCase())
-      .filter(Boolean);
-    const duplicateOrganizationNames = Array.from(new Set(
-      organizationNames.filter((name, index) => organizationNames.indexOf(name) !== index)
-    ));
-
-    if (duplicateOrganizationNames.length > 0) {
-      const displayNames = duplicateOrganizationNames.map(name => (
-        data.organizations.find(org => org.name.trim().toLocaleLowerCase() === name)?.name.trim() || name
-      ));
-      alert(`Each organization can only be added once. Remove or rename the duplicate: ${displayNames.join(', ')}.`);
+    if (data.organizations.some(org => org.id <= 0)) {
+      alert('Choose a directory organization for each unresolved draft row before saving.');
+      return;
+    }
+    if (new Set(data.organizations.map(org => org.id)).size !== data.organizations.length) {
+      alert('Each organization can only be added once.');
       return;
     }
 
@@ -296,18 +292,11 @@ export default function SnapshotEdit() {
     const snapshotData: SnapshotData = {
       ...data,
       rates: normalizedRates,
-      organizations: normalizedOrganizations.map(org => {
-        if (org.country) return org;
-        const configured = settings.organizations.find(organization => (
-          organization.name.trim().toLocaleLowerCase() === org.name.trim().toLocaleLowerCase()
-        ));
-        return { ...org, country: configured?.country };
-      })
+      organizations: normalizedOrganizations
     };
     setSavingSnapshot(true);
     try {
       const result = await saveSnapshotDraft({
-        url: `${API_URL}/snapshots`,
         snapshot: {
           month: currentMonth,
           data: JSON.stringify(snapshotData),
@@ -423,34 +412,18 @@ export default function SnapshotEdit() {
   const copyFromPrevious = () => {
     if (latestSnapshot) {
       setNewBalances([]);
-      const cleanData = stripCommentsFromSnapshot(latestSnapshot);
-      const organizations = cleanData.organizations
-        .filter(org => {
-          const configured = settings.organizations.find(organization => (
-            organization.name.trim().toLocaleLowerCase() === org.name.trim().toLocaleLowerCase()
-          ));
-          return !configured?.archivedAt;
-        })
-        .map(org => {
-          const configured = settings.organizations.find(organization => (
-            organization.name.trim().toLocaleLowerCase() === org.name.trim().toLocaleLowerCase()
-          ));
-          return { ...org, country: configured?.country || org.country };
-        });
+      const organizations = copySnapshotOrganizations(latestSnapshot, settings.organizations);
       setData({ ...data, organizations });
     }
   };
 
   const fillFromSettings = () => {
     setNewBalances([]);
-    const uniqueOrganizations = settings.organizations.filter((organization, index, organizations) => (
-      !organization.archivedAt
-      && organizations.findIndex(candidate => !candidate.archivedAt && candidate.name.trim().toLocaleLowerCase() === organization.name.trim().toLocaleLowerCase()) === index
-    ));
+    const uniqueOrganizations = settings.organizations.filter(org => org.id && !org.archivedAt);
     setData({
       ...data,
       organizations: uniqueOrganizations.map(organization => ({
-        id: uuidv4(),
+        id: organization.id!,
         name: organization.name,
         country: organization.country,
         balances: [{ currency: settings.baseCurrency || 'RUB', amount: 0, comment: '', tags: [] }]
@@ -459,20 +432,10 @@ export default function SnapshotEdit() {
   };
 
   const addOrganization = () => {
-    const selectedOrganizationNames = new Set(
-      data.organizations.map(organization => organization.name.trim().toLocaleLowerCase()).filter(Boolean)
-    );
-    const nextOrganization = settings.organizations.find((organization, index, organizations) => {
-      const normalizedName = organization.name.trim().toLocaleLowerCase();
-      const isFirstActiveOccurrence = organizations.findIndex(candidate => (
-        !candidate.archivedAt
-        && candidate.name.trim().toLocaleLowerCase() === normalizedName
-      )) === index;
-      return !organization.archivedAt && isFirstActiveOccurrence && !selectedOrganizationNames.has(normalizedName);
-    });
-    if (!nextOrganization) return;
-
-    const id = uuidv4();
+    const selected = new Set(data.organizations.map(org => org.id));
+    const nextOrganization = settings.organizations.find(org => org.id && !org.archivedAt && !selected.has(org.id));
+    if (!nextOrganization?.id) return;
+    const id = nextOrganization.id;
     setData(prev => ({
       ...prev,
       organizations: [...prev.organizations, {
@@ -494,22 +457,24 @@ export default function SnapshotEdit() {
     }, 350);
   };
 
-  const updateOrganizationField = (id: string, field: 'name' | 'comment', value: string) => {
-    setData({
-      ...data,
-      organizations: data.organizations.map(o => {
-        if (o.id !== id) return o;
-        if (field !== 'name') return { ...o, [field]: value };
-        const configured = settings.organizations.find(organization => (
-          !organization.archivedAt
-          && organization.name.trim().toLocaleLowerCase() === value.trim().toLocaleLowerCase()
-        ));
-        return { ...o, name: value, country: configured?.country };
-      })
-    });
+  const updateOrganizationField = (id: number, field: 'name' | 'comment', value: string) => {
+    if (field === 'comment') {
+      setData(prev => ({ ...prev, organizations: prev.organizations.map(o => o.id === id ? { ...o, comment: value } : o) }));
+      return;
+    }
+    const target = settings.organizations.find(org => org.name === value && (!org.archivedAt || id < 0));
+    if (!target?.id || data.organizations.some(org => org.id === target.id)) return;
+    const nextId = target.id;
+    setNewBalances(current => current.map(row => row.orgId === id ? { ...row, orgId: nextId } : row));
+    setData(prev => ({
+      ...prev,
+      organizations: prev.organizations.map(o => o.id === id
+        ? { ...o, id: nextId, name: target.name, country: id < 0 ? o.country : target.country }
+        : o)
+    }));
   };
 
-  const removeOrganization = (id: string) => {
+  const removeOrganization = (id: number) => {
     if (confirm('Remove this organization?')) {
       setNewBalances(current => current.filter(balance => balance.orgId !== id));
       setData({
@@ -519,7 +484,7 @@ export default function SnapshotEdit() {
     }
   };
 
-  const addBalance = (orgId: string) => {
+  const addBalance = (orgId: number) => {
     const organization = data.organizations.find(candidate => candidate.id === orgId);
     if (!organization) return;
     const index = organization.balances.length;
@@ -539,7 +504,7 @@ export default function SnapshotEdit() {
     });
   };
 
-  const updateBalance = (orgId: string, index: number, field: keyof BalanceDraft, value: any) => {
+  const updateBalance = (orgId: number, index: number, field: keyof BalanceDraft, value: any) => {
     setData({
       ...data,
       organizations: data.organizations.map(o => {
@@ -553,7 +518,7 @@ export default function SnapshotEdit() {
     });
   };
 
-  const removeBalance = (orgId: string, index: number) => {
+  const removeBalance = (orgId: number, index: number) => {
     const org = data.organizations.find(o => o.id === orgId);
     if (!org) return;
 
@@ -625,6 +590,9 @@ export default function SnapshotEdit() {
     setActiveComment(null);
   };
 
+  if (loadError) {
+    return <div className="glass-panel" role="alert">{loadError}</div>;
+  }
   if (loading || restoreDraftOnOpen) {
     return <PageLoader label={restoreDraftOnOpen ? 'Restoring draft' : 'Loading snapshot'} />;
   }
@@ -635,6 +603,7 @@ export default function SnapshotEdit() {
         <DraftRestoreBanner
           draftTimestamp={draftToRestore.timestamp}
           onRestore={() => restoreDraft(draftToRestore)}
+          onRestoreOriginal={draftToRestore.originalDraft ? () => restoreDraft(draftToRestore.originalDraft!) : undefined}
           onDiscard={handleDiscardDraft}
         />
       )}

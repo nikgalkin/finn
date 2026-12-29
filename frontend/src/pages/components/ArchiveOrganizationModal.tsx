@@ -37,7 +37,7 @@ export function ArchiveOrganizationModal({
           <div style={{ minWidth: 0 }}>
             <h3 id="archive-organization-title" style={{ margin: 0, fontSize: '18px' }}>Archive {name || 'organization'}?</h3>
             <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: '13px', lineHeight: 1.45 }}>
-              Historical snapshots and contry {country || 'the stored country'} will remain unchanged.
+              Historical snapshots and country {country || 'the stored country'} will remain unchanged.
             </p>
           </div>
           <button className="btn" style={{ padding: '5px' }} onClick={onCancel} aria-label="Close archive message"><X size={17} /></button>

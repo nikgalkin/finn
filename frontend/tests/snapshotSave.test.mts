@@ -3,7 +3,6 @@ import test from 'node:test';
 import { restoredSnapshotIssue, saveSnapshotDraft } from '../src/lib/snapshotSave.ts';
 
 const options = {
-  url: '/api/snapshots',
   snapshot: { month: '2026-10', data: '{"comment":"Recovered"}', duration_seconds: 42 },
   originalMonth: '2026-08',
   revision: 'original-revision',
@@ -12,7 +11,7 @@ const options = {
 
 test('detects a deleted source and saves its draft as a new snapshot', async () => {
   const lost = await saveSnapshotDraft({ ...options, intent: 'save' }, async (url, init) => {
-    assert.equal(url, '/api/snapshots/2026-08');
+    assert.equal(url, '/snapshots/2026-08');
     assert.equal(init?.method, 'PUT');
     assert.equal(JSON.parse(String(init?.body)).expectedRevision, 'original-revision');
     return Response.json({ code: 'snapshot_missing' }, { status: 409 });
@@ -20,7 +19,7 @@ test('detects a deleted source and saves its draft as a new snapshot', async () 
   assert.equal(lost.status === 'failed' && lost.issue.sourceMissing, true);
 
   const recovered = await saveSnapshotDraft({ ...options, intent: 'create' }, async (url, init) => {
-    assert.equal(url, '/api/snapshots');
+    assert.equal(url, '/snapshots');
     assert.equal(init?.method, 'POST');
     assert.deepEqual(JSON.parse(String(init?.body)), options.snapshot);
     return Response.json({ status: 'ok' });
@@ -30,7 +29,7 @@ test('detects a deleted source and saves its draft as a new snapshot', async () 
 
 test('a source that disappears before a confirmed overwrite can be recovered', async () => {
   const result = await saveSnapshotDraft({ ...options, intent: 'replace' }, async (url, init) => {
-    assert.equal(url, '/api/snapshots/2026-08');
+    assert.equal(url, '/snapshots/2026-08');
     assert.equal(init?.method, undefined);
     return Response.json({ error: 'missing' }, { status: 404 });
   });
@@ -46,7 +45,7 @@ test('a reloaded draft can be saved separately when the original month has a rep
 
   const months: string[] = [];
   const create: typeof fetch = async (url, init) => {
-    assert.equal(url, '/api/snapshots');
+    assert.equal(url, '/snapshots');
     assert.equal(init?.method, 'POST');
     const payload = JSON.parse(String(init?.body));
     assert.equal(payload.expectedRevision, undefined);
@@ -64,4 +63,15 @@ test('a reloaded draft can be saved separately when the original month has a rep
   const saved = await saveSnapshotDraft({ ...options, intent: 'create' }, create);
   assert.equal(saved.status, 'saved');
   assert.deepEqual(months, ['2026-08', '2026-10']);
+});
+
+test('a database mismatch during replacement stops before confirmation or saving', async () => {
+  let reads = 0;
+  const result = await saveSnapshotDraft({ ...options, intent: 'replace' }, async (_url, init) => {
+    assert.equal(init?.method, undefined);
+    reads++;
+    return Response.json({ error: 'Database changed' }, { status: 412 });
+  });
+  assert.equal(reads, 1);
+  assert.deepEqual(result, { status: 'failed', issue: { message: 'Database changed' } });
 });

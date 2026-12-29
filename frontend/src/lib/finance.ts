@@ -101,7 +101,7 @@ type TaggedCapitalReturnBreakdown = {
 
 export type CommentItem = {
   type: 'snapshot' | 'org' | 'balance';
-  orgId?: string;
+  orgId?: number;
   balanceIndex?: number;
   orgName?: string;
   currency?: string;

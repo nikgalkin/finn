@@ -6,7 +6,7 @@ export type Balance = {
 };
 
 export type Organization = {
-  id: string;
+  id: number;
   name: string;
   country?: string;
   comment?: string;
@@ -40,6 +40,7 @@ export type ParsedSnapshot = Omit<Snapshot, 'data'> & {
 };
 
 export type ConfiguredOrganization = {
+  id?: number;
   name: string;
   mcpAlias?: string;
   country?: string;
@@ -48,6 +49,7 @@ export type ConfiguredOrganization = {
 };
 
 export type AppSettings = {
+  directoryRevision?: string;
   organizations: ConfiguredOrganization[];
   currencies: string[];
   autoFetchCurrencies?: string[];
@@ -91,8 +93,6 @@ export type FlowEntry = {
   toCurrency: string;
   toAmount: number;
 };
-
-export const API_URL = import.meta.env.PROD ? '/api' : 'http://localhost:8080/api';
 
 const hashColorKey = (key: string) => {
   let hash = 0;

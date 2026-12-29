@@ -25,24 +25,24 @@ import { QuickHoverTooltip } from './QuickHoverTooltip';
 import type { ActiveSnapshotComment } from './SnapshotCommentModal';
 
 type OrganizationsEditorProps = {
-  activeDropdownOrgId: string | null;
+  activeDropdownOrgId: number | null;
   isNew: boolean;
   latestSnapshotAvailable: boolean;
-  newBalances: Array<{ orgId: string; index: number }>;
-  recentlyAddedOrgId: string | null;
+  newBalances: Array<{ orgId: number; index: number }>;
+  recentlyAddedOrgId: number | null;
   organizations: OrganizationDraft[];
   orgRefs: MutableRefObject<Record<string, HTMLDivElement | null>>;
   settings: AppSettings;
-  onActiveDropdownChange: (orgId: string | null) => void;
-  onAddBalance: (orgId: string) => void;
+  onActiveDropdownChange: (orgId: number | null) => void;
+  onAddBalance: (orgId: number) => void;
   onAddOrganization: () => void;
   onCopyFromPrevious: () => void;
   onFillFromSettings: () => void;
   onOpenComment: (comment: ActiveSnapshotComment) => void;
-  onRemoveBalance: (orgId: string, index: number) => void;
-  onRemoveOrganization: (orgId: string) => void;
-  onUpdateBalance: (orgId: string, index: number, field: keyof BalanceDraft, value: any) => void;
-  onUpdateOrganizationField: (id: string, field: 'name' | 'comment', value: string) => void;
+  onRemoveBalance: (orgId: number, index: number) => void;
+  onRemoveOrganization: (orgId: number) => void;
+  onUpdateBalance: (orgId: number, index: number, field: keyof BalanceDraft, value: any) => void;
+  onUpdateOrganizationField: (id: number, field: 'name' | 'comment', value: string) => void;
 };
 
 const getIconStyle = (hasComment: boolean) => ({
@@ -125,7 +125,7 @@ export function OrganizationsEditor({
   const [balanceOrders, setBalanceOrders] = useState<Record<string, number[]>>(() => (
     buildBalanceOrders(organizations, balanceView, settings)
   ));
-  const [organizationOrder, setOrganizationOrder] = useState<string[]>(() => (
+  const [organizationOrder, setOrganizationOrder] = useState<number[]>(() => (
     sortSnapshotOrganizations(
       organizations,
       organizationSort,
@@ -135,7 +135,7 @@ export function OrganizationsEditor({
   const organizationIds = organizations.map(organization => organization.id).join('\u0000');
   const organizationsRef = useRef(organizations);
   const organizationSortRef = useRef(organizationSort);
-  const focusedOrganizationIdRef = useRef<string | null>(null);
+  const focusedOrganizationIdRef = useRef<number | null>(null);
   organizationsRef.current = organizations;
   organizationSortRef.current = organizationSort;
 
@@ -204,7 +204,7 @@ export function OrganizationsEditor({
       sortSnapshotOrganizations(organizations, sort, configuredOrganizationOrder).map(organization => organization.id),
     );
   };
-  const applyBalanceOrderForOrganization = (organizationId: string) => {
+  const applyBalanceOrderForOrganization = (organizationId: number) => {
     const organization = organizations.find(candidate => candidate.id === organizationId);
     if (!organization) return;
     const nextOrder = sortSnapshotBalanceRows(
@@ -216,7 +216,7 @@ export function OrganizationsEditor({
       ? currentOrders
       : { ...currentOrders, [organizationId]: nextOrder });
   };
-  const focusOrganization = (organizationId: string) => {
+  const focusOrganization = (organizationId: number) => {
     const previouslyFocusedOrganizationId = focusedOrganizationIdRef.current;
     focusedOrganizationIdRef.current = organizationId;
     if (previouslyFocusedOrganizationId && previouslyFocusedOrganizationId !== organizationId) {
@@ -242,11 +242,11 @@ export function OrganizationsEditor({
     });
     return organizationsByName;
   }, [settings.organizations]);
-  const selectedOrganizationNames = useMemo(() => new Set(
-    organizations.map(organization => normalizeOrganizationName(organization.name)).filter(Boolean),
+  const selectedOrganizationIds = useMemo(() => new Set(
+    organizations.map(organization => organization.id),
   ), [organizations]);
   const allOrganizationsUsed = uniqueConfiguredOrganizations.every(organization => (
-    selectedOrganizationNames.has(normalizeOrganizationName(organization.name))
+    organization.id && selectedOrganizationIds.has(organization.id)
   ));
   const hasUnselectedOrganization = organizations.some(organization => !organization.name.trim());
   const addOrganizationDisabled = allOrganizationsUsed || hasUnselectedOrganization;
@@ -394,18 +394,18 @@ export function OrganizationsEditor({
           const balanceRows = balanceOrderIsValid(storedBalanceOrder, org.balances.length)
             ? storedBalanceOrder.map(originalIndex => ({ balance: org.balances[originalIndex], originalIndex }))
             : sortSnapshotBalanceRows(org.balances, balanceView, balanceViewOptionsForSettings(settings));
-          const organizationOptions: AppSelectOption[] = uniqueConfiguredOrganizations.map(organization => {
+          const choices = org.id < 0 ? settings.organizations : uniqueConfiguredOrganizations;
+          const organizationOptions: AppSelectOption[] = choices.map(organization => {
             const optionCountry = getCountryByAlpha3(organization.country);
-            const optionName = normalizeOrganizationName(organization.name);
-            const isCurrent = optionName === normalizedOrganizationName;
+            const isCurrent = organization.id === org.id;
             return {
               value: organization.name,
               description: optionCountry ? getCountryDisplayName(optionCountry) : undefined,
               meta: optionCountry?.alpha3,
-              disabled: !isCurrent && selectedOrganizationNames.has(optionName)
+              disabled: !isCurrent && !!organization.id && selectedOrganizationIds.has(organization.id)
             };
           });
-          if (org.name && !organizationOptions.some(option => option.value === org.name)) {
+          if (org.id > 0 && org.name && !organizationOptions.some(option => option.value === org.name)) {
             organizationOptions.push({
               value: org.name,
               description: archivedOrganization ? 'Archived organization' : 'Not in current settings',
@@ -436,14 +436,15 @@ export function OrganizationsEditor({
                 </button>
                 <div className="snapshot-organization-identity">
                   <div className="snapshot-organization-select">
+                    {org.id < 0 && <small style={{ color: 'var(--warning)' }}>Choose an organization for {org.name || 'this draft row'}</small>}
                     <AppSelect
                       id={`snapshot-organization-${org.id}`}
                       name={`snapshot-organization-${org.id}`}
                       ariaLabel="Snapshot organization"
-                      value={org.name}
+                      value={org.id < 0 ? '' : org.name}
                       onChange={value => onUpdateOrganizationField(org.id, 'name', value)}
                       options={organizationOptions}
-                      placeholder="Select Organization"
+                      placeholder={org.id < 0 ? "Resolve draft organization" : "Select Organization"}
                       searchable={organizationOptions.length > 6}
                       searchPlaceholder="Find organization…"
                       width="230px"

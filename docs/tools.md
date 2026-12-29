@@ -21,7 +21,7 @@ The scan checks:
 * currencies and tags that are present in historical data but no longer configured;
 * invalid or non-positive exchange rates;
 * Cash Flow row types, directions, amounts, tax rates, tags, currencies, and transfer destinations;
-* one organization ID being associated with different names across snapshots.
+* missing or duplicate numeric organization references and IDs absent from the directory.
 
 Results have three levels: **Healthy**, **Warning**, and **Critical**. Warnings describe data Finn
 can still read but that may be surprising in analytics. Critical findings identify malformed or
@@ -134,14 +134,14 @@ An unfinished condition never produces a bare `UPDATE`: the preview shows
 error-prone to edit by hand. Selecting a JSON cell adds a tree to the same panel:
 
 * Browse the value, expanding only the parts you care about.
-* Click any node to target it. The path is shown, for example `$.organizations[0].name`, with keys
+* Click any node to target it. The path is shown, for example `$.organizations[0].country`, with keys
   quoted where SQLite needs it.
 * The builder then writes a `json_set` assignment instead of a plain one, and **`json_extract`**
   is offered as a second action for use in a `SELECT`.
 
 ```sql
 UPDATE snapshots
-SET data = json_set(data, '$.organizations[0].name', 'Honey Pot Savings')
+SET data = json_set(data, '$.organizations[0].country', 'RUS')
 WHERE month = '2026-07';
 ```
 
@@ -173,23 +173,20 @@ array instead:
 
 ```sql
 UPDATE snapshots
-SET data = json_set(data, '$.organizations[0].name', 'Honey Pot Savings')
+SET data = json_set(data, '$.organizations[0].country', 'RUS')
 WHERE EXISTS (
   SELECT 1 FROM json_each(data, '$.organizations')
-  WHERE json_extract(value, '$.id') = 'f0a1c2d3-1111-4aaa-8b01-6d5e4f3a2b10'
+  WHERE json_extract(value, '$.id') = 1
 );
 ```
 
-The difference is not subtle: in the demo data `$.organizations[0].name = 'Lazy Otter Capital'` matches no rows
-at all, while the scan finds it in all fourteen snapshots.
-
-The box is ticked automatically when the path contains an array index, and disabled when it has none
-to scan. Values follow the same rules as elsewhere — a numeric id stays unquoted so it compares
-against a JSON number, while a uuid is quoted.
+The demo's Lazy Otter Capital has numeric ID `3`. Matching `$.organizations[0].id = 3` finds
+zero rows. Searching all elements finds it in all fourteen snapshots. The box is ticked
+automatically when the path contains an array index. Use an unquoted number for the ID.
 
 #### Updating the matching element, not a fixed index
 
-By default the `SET` side writes to the literal path you picked, `$.organizations[0].name` — so
+By default the `SET` side writes to the literal path you picked, `$.organizations[0].country` — so
 scanning chooses *which rows* to touch, but always changes the element sitting at index 0. That is
 usually not what you want, since the organization occupies a different index in different snapshots.
 
@@ -200,12 +197,12 @@ the same test deciding which elements change:
 UPDATE snapshots
 SET data = json_set(data, '$.organizations',
   (SELECT json_group_array(
-     CASE WHEN json_extract(value, '$.id') = 'f0a1c2d3-1111-4aaa-8b01-6d5e4f3a2b10'
-          THEN json_set(value, '$.name', 'Honey Pot Savings')
+     CASE WHEN json_extract(value, '$.id') = 1
+          THEN json_set(value, '$.country', 'RUS')
           ELSE value END)
    FROM json_each(data, '$.organizations')))
 WHERE EXISTS (SELECT 1 FROM json_each(data, '$.organizations')
-              WHERE json_extract(value, '$.id') = 'f0a1c2d3-1111-4aaa-8b01-6d5e4f3a2b10');
+              WHERE json_extract(value, '$.id') = 1);
 ```
 
 Elements that do not match pass through untouched, and matching elements keep every other field —
@@ -286,12 +283,15 @@ produces a clearer message than SQLite's terse refusal.
 Statements you would rather write by hand. Snapshot payloads are JSON, so SQLite's JSON functions do
 most of the work.
 
-Rename an organization across every snapshot:
+Inspect each month's organization names and historical countries. For renames, use **Settings → Organizations**
+to keep both sides of Cash Flow transfers in sync.
 
 ```sql
-UPDATE snapshots
-SET data = replace(data, '"AlfaBank"', '"Alfa-Bank"')
-WHERE data LIKE '%AlfaBank%';
+SELECT s.month, o.id, o.name, json_extract(item.value, '$.country') AS country
+FROM snapshots AS s
+JOIN json_each(s.data, '$.organizations') AS item
+LEFT JOIN organizations AS o ON o.id = json_extract(item.value, '$.id')
+ORDER BY s.month, CAST(item.key AS INTEGER);
 ```
 
 Inspect the exchange rates stored in one snapshot:

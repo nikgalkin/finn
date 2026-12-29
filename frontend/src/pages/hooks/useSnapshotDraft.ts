@@ -46,7 +46,7 @@ export function useSnapshotDraft({
   }, [draftKey]);
 
   useEffect(() => {
-    if (!isDirty) return;
+    if (!draftKey || draftState.key !== draftKey || !isDirty) return;
     if (draftToRestore) return;
     if (isNew && data.organizations.length === 0) return;
 
@@ -58,7 +58,7 @@ export function useSnapshotDraft({
       timestamp: Date.now(),
       changeSummary: baseline ? summarizeSnapshotDraftChanges(baseline, { data, currentMonth }) : undefined
     });
-  }, [isDirty, data, currentMonth, durationSeconds, snapshotRevision, draftKey, isNew, draftToRestore, baseline]);
+  }, [isDirty, data, currentMonth, durationSeconds, snapshotRevision, draftKey, draftState.key, isNew, draftToRestore, baseline]);
 
   const discardDraft = useCallback(() => {
     removeSnapshotDraft(draftKey);
