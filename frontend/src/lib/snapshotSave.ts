@@ -1,3 +1,4 @@
+import { apiFetch } from './api.ts';
 import type { Snapshot } from '../types';
 
 export type SnapshotSaveIntent = 'save' | 'replace' | 'create';
@@ -9,7 +10,6 @@ export type SnapshotSaveIssue = {
 };
 
 type SnapshotSaveOptions = {
-  url: string;
   snapshot: Pick<Snapshot, 'month' | 'data' | 'duration_seconds'>;
   originalMonth?: string;
   revision: string | null;
@@ -37,8 +37,9 @@ export function restoredSnapshotIssue(
 }
 
 export async function saveSnapshotDraft({
-  url, snapshot, originalMonth, revision, intent, confirmReplacement
-}: SnapshotSaveOptions, request: typeof fetch = fetch): Promise<SnapshotSaveResult> {
+  snapshot, originalMonth, revision, intent, confirmReplacement
+}: SnapshotSaveOptions, request: typeof apiFetch = apiFetch): Promise<SnapshotSaveResult> {
+  const url = '/snapshots';
   const targetMonth = originalMonth || snapshot.month;
   const target = `${url}/${encodeURIComponent(targetMonth)}`;
   let expectedRevision = intent !== 'create' && originalMonth ? revision : undefined;
@@ -57,7 +58,8 @@ export async function saveSnapshotDraft({
     } else if (current.status === 404 && originalMonth) {
       return { status: 'failed', issue: missingSnapshotIssue };
     } else if (current.status !== 404) {
-      return { status: 'failed', issue: { message: 'Could not load the saved snapshot. The draft is still open.' } };
+      const failure = await current.json().catch(() => null);
+      return { status: 'failed', issue: { message: failure?.error || 'Could not load the saved snapshot. The draft is still open.' } };
     }
   }
   if (intent !== 'create' && originalMonth && !expectedRevision) {

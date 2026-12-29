@@ -1,4 +1,4 @@
-import { API_URL } from '../types';
+import { apiFetch } from './api';
 import type { SqlBackupReport } from './sqlConsole';
 
 export type DataHealthIssue = {
@@ -92,7 +92,7 @@ const responseError = async (response: Response, fallback: string) => {
 };
 
 export const fetchDataHealth = async (): Promise<DataHealthReport> => {
-  const response = await fetch(`${API_URL}/tools/health`);
+  const response = await apiFetch('/tools/health');
   if (!response.ok) {
     throw new Error(await responseError(response, `Health check failed (${response.status}).`));
   }
@@ -100,7 +100,7 @@ export const fetchDataHealth = async (): Promise<DataHealthReport> => {
 };
 
 export const fetchBackupInspector = async (): Promise<BackupInspectorData> => {
-  const response = await fetch(`${API_URL}/tools/backups`);
+  const response = await apiFetch('/tools/backups');
   if (!response.ok) {
     throw new Error(await responseError(response, `Backups could not be loaded (${response.status}).`));
   }
@@ -108,7 +108,7 @@ export const fetchBackupInspector = async (): Promise<BackupInspectorData> => {
 };
 
 export const runBackupNow = async (): Promise<SqlBackupReport> => {
-  const response = await fetch(`${API_URL}/tools/backups/run`, { method: 'POST' });
+  const response = await apiFetch('/tools/backups/run', { method: 'POST' });
   const payload = await response.json() as SqlBackupReport;
   if (!response.ok) {
     throw new Error(payload.error || `Backup failed (${response.status}).`);
@@ -120,7 +120,7 @@ export const verifyBackup = async (
   target: string,
   file: string
 ): Promise<BackupVerification> => {
-  const response = await fetch(`${API_URL}/tools/backups/verify`, {
+  const response = await apiFetch('/tools/backups/verify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target, file })
@@ -133,7 +133,7 @@ export const verifyBackup = async (
 };
 
 export const fetchExportMetadata = async (): Promise<ExportMetadata> => {
-  const response = await fetch(`${API_URL}/tools/export`);
+  const response = await apiFetch('/tools/export');
   if (!response.ok) {
     throw new Error(await responseError(response, `Export metadata could not be loaded (${response.status}).`));
   }
@@ -147,7 +147,7 @@ const exportFilename = (header: string | null, fallback: string) => {
 };
 
 export const downloadExport = async (request: ExportRequest): Promise<string> => {
-  const response = await fetch(`${API_URL}/tools/export`, {
+  const response = await apiFetch('/tools/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request)

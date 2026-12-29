@@ -66,6 +66,10 @@ func runApp(opts appOptions) error {
 	// Initialize the database with configuration and demo context
 	db := initDB(cfg, isDemoMode)
 	defer db.Close()
+	scope, err := databaseScope(db, isDemoMode)
+	if err != nil {
+		return fmt.Errorf("initialize database scope: %w", err)
+	}
 
 	// Start the background backup worker if running in production mode
 	if !isDemoMode {
@@ -92,13 +96,13 @@ func runApp(opts appOptions) error {
 	r.Use(newCORSMiddleware())
 
 	// Register API endpoints from api.go
-	setupAPI(r, db, requestShutdown, func() BackupReport {
+	api := setupAPI(r, db, scope, requestShutdown, func() BackupReport {
 		if isDemoMode {
 			return BackupReport{Status: backupStatusDisabled}
 		}
 		return RunBackupJob(cfg, db)
 	})
-	setupToolsAPI(r.Group("/api"), cfg, db, isDemoMode)
+	setupToolsAPI(api, cfg, db, isDemoMode)
 
 	// The SQL console keeps its own restricted connection, so it registers apart
 	// from the main API and stays optional if it cannot be opened.
@@ -107,7 +111,7 @@ func runApp(opts appOptions) error {
 		log.Printf("⚠️  SQL console: Disabled, failed to open a restricted connection: %v\n", err)
 	} else {
 		defer sqlConsole.Close()
-		sqlConsole.registerRoutes(r.Group("/api"))
+		sqlConsole.registerRoutes(api)
 	}
 
 	// Inject the SPA frontend into the routing tree

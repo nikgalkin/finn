@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { API_URL } from '../types';
+import { getInitialSettings } from '../lib/api';
 import type { AppSettings } from '../types';
 import { readCachedSettings, writeCachedSettings } from '../lib/settingsCache';
 import { normalizeOrganizations } from '../lib/organizationSettings';
@@ -40,7 +40,8 @@ const normalizeSettings = (settings: StoredSettings): AppSettings => ({
 });
 
 let cachedSettings: AppSettings | null = null;
-let settingsRequest: Promise<AppSettings> | null = null;
+// Only a live response can identify the database at this origin.
+let databaseScope = '';
 
 const storedSeed = readCachedSettings<StoredSettings>();
 const seedSettings = storedSeed ? normalizeSettings(storedSeed) : null;
@@ -51,23 +52,13 @@ const rememberSettings = (settings: AppSettings) => {
   return settings;
 };
 
-const loadSettings = () => {
-  if (cachedSettings) return Promise.resolve(cachedSettings);
-
-  if (!settingsRequest) {
-    settingsRequest = fetch(`${API_URL}/settings`)
-      .then(response => {
-        if (!response.ok) throw new Error('Could not load settings.');
-        return response.json() as Promise<{ value: string }>;
-      })
-      .then(data => rememberSettings(normalizeSettings(JSON.parse(data.value))))
-      .catch(error => {
-        settingsRequest = null;
-        throw error;
-      });
-  }
-
-  return settingsRequest;
+const loadSettings = async () => {
+  const data = await getInitialSettings();
+  if ('error' in data) throw new Error(data.error);
+  databaseScope = data.databaseScope;
+  return cachedSettings ?? rememberSettings(normalizeSettings({
+    ...JSON.parse(data.value), directoryRevision: data.directoryRevision
+  }));
 };
 
 export function useSettings() {
@@ -107,5 +98,5 @@ export function useSettings() {
     };
   }, []);
 
-  return { settings, setSettings, loading, error };
+  return { settings, setSettings, loading, error, databaseScope: loading || error ? '' : databaseScope };
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { TrendingUp, Edit, Copy, Trash2, Calendar, MessageSquare, ArrowLeftRight, Clock, Plus } from 'lucide-react';
 import { AreaChart, Area, Line, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { API_URL } from '../types';
+import { apiFetch } from '../lib/api';
 import { useSettings } from '../hooks/useSettings';
 import { useSnapshots } from '../hooks/useSnapshots';
 import { useFlowEntries } from '../hooks/useFlowEntries';
@@ -77,10 +77,10 @@ const CustomTooltip = ({ active, payload, label, baseCurrency, secondaryCurrency
 };
 
 export default function Dashboard() {
-  const { settings } = useSettings();
+  const { settings, databaseScope } = useSettings();
   const { netWorthCard, netWorthStrip } = useVisualPreferences();
   const baseCurrency = settings.baseCurrency || 'RUB';
-  const { snapshots, setSnapshots, loading } = useSnapshots({ sort: 'asc', baseCurrency });
+  const { snapshots, setSnapshots, loading, error: snapshotError } = useSnapshots({ sort: 'asc', baseCurrency });
   const secondaryCurrency = settings.secondaryCurrency ?? 'USD';
   const { snapshotSummaries, summariesByMonth } = useMemo(() => {
     const summaries = snapshots.map((snapshot, index) => {
@@ -154,18 +154,22 @@ export default function Dashboard() {
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [activeViewNotes, dashboardModal, latestSnapshot, navigate, setDashboardView]);
 
-  const handleDelete = (month: string) => {
+  const handleDelete = async (month: string) => {
     const confirmText = prompt(`To delete this snapshot, type its name: ${month}`);
-    if (confirmText === month) {
-      fetch(`${API_URL}/snapshots/${month}`, { method: 'DELETE' })
-        .then(res => res.json())
-        .then(() => setSnapshots(prev => prev.filter(s => s.month !== month)))
-        .catch(e => {
-          console.error(e);
-          alert('Failed to delete snapshot');
-        });
-    } else if (confirmText !== null) {
+    if (confirmText === null) return;
+    if (confirmText !== month) {
       alert('Name did not match. Deletion cancelled.');
+      return;
+    }
+    try {
+      const response = await apiFetch(`/snapshots/${month}`, { method: 'DELETE' });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        throw new Error(failure?.error || 'Failed to delete snapshot.');
+      }
+      setSnapshots(prev => prev.filter(s => s.month !== month));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Failed to delete snapshot.');
     }
   };
 
@@ -367,10 +371,16 @@ export default function Dashboard() {
         </Link>
       </header>
 
-      <SnapshotDraftsNotice />
+      {databaseScope && <SnapshotDraftsNotice key={databaseScope} databaseScope={databaseScope} />}
 
       {loading ? (
         <PageLoader label="Loading dashboard" />
+      ) : snapshotError ? (
+        <section className="glass-panel dashboard-empty-state" role="alert">
+          <h3>Unable to load snapshots</h3>
+          <p>{snapshotError.message}</p>
+          <Link className="btn" to="/tools">Open Tools</Link>
+        </section>
       ) : snapshots.length === 0 ? (
         <section className="glass-panel dashboard-empty-state">
           <div className="dashboard-empty-state-icon" aria-hidden="true">

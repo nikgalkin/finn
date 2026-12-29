@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, ArrowLeftRight, ArrowUpRight, Calendar, Edit, MessageSquare, TrendingUp } from 'lucide-react';
-import { API_URL, getCurrencyColor, getOrgColor, getTagColor } from '../types';
+import { apiFetch } from '../lib/api';
+import { getCurrencyColor, getOrgColor, getTagColor } from '../types';
 import type { CommentItem, FlowDecomposition } from '../lib/finance';
 import type { ParsedSnapshot, Snapshot } from '../types';
 import { useSettings } from '../hooks/useSettings';
@@ -493,7 +494,7 @@ export default function CommentFeed() {
       const expectedBalance = comment.type === 'balance'
         ? snapshot.data.organizations.find(org => org.id === comment.orgId)?.balances[comment.balanceIndex!]
         : undefined;
-      const response = await fetch(`${API_URL}/snapshots/${snapshot.month}/comment`, {
+      const response = await apiFetch(`/snapshots/${snapshot.month}/comment`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

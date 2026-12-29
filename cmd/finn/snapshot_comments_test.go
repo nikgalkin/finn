@@ -11,24 +11,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const commentSnapshotData = `{"comment":"Month note","rates":{"USD":90},"custom":{"keep":true},"organizations":[{"id":"bank","name":"Bank","comment":"Bank note","balances":[{"currency":"USD","amount":100,"tags":["cash"],"comment":"First note"},{"currency":"USD","amount":200,"tags":["stocks"],"comment":"Second note"}]}]}`
+const commentSnapshotData = `{"comment":"Month note","rates":{"USD":90},"custom":{"keep":true},"organizations":[{"id":1,"comment":"Bank note","balances":[{"currency":"USD","amount":100,"tags":["cash"],"comment":"First note"},{"currency":"USD","amount":200,"tags":["stocks"],"comment":"Second note"}]}]}`
 
 func newSnapshotTestRouter(t *testing.T) (*gin.Engine, *sql.DB) {
 	t.Helper()
 	db := newMigratedTestDB(t, ":memory:")
+	if _, err := db.Exec("INSERT INTO organizations(id,name) VALUES(1,'Bank')"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO snapshots (id, month, data, duration_seconds) VALUES (1, '2026-08', ?, 123)`, commentSnapshotData); err != nil {
 		t.Fatal(err)
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	setupAPI(router, db, nil, nil)
+	setupAPI(router, db, "test", nil, nil)
 	return router, db
 }
 
 func commentRequest(kind string) map[string]any {
 	req := map[string]any{"snapshotID": 1, "type": kind, "originalText": "Month note", "text": "Updated note"}
 	if kind != "snapshot" {
-		req["orgId"] = "bank"
+		req["orgId"] = 1
 		req["originalText"] = "Bank note"
 	}
 	if kind == "balance" {
@@ -65,6 +68,7 @@ func TestSnapshotCommentEditsOnlySelectedNote(t *testing.T) {
 				var expected, actual map[string]any
 				json.Unmarshal([]byte(commentSnapshotData), &expected)
 				json.Unmarshal([]byte(saved.Data), &actual)
+				expected["organizations"].([]any)[0].(map[string]any)["name"] = "Bank"
 				target := expected
 				if kind != "snapshot" {
 					target = expected["organizations"].([]any)[0].(map[string]any)
@@ -77,7 +81,9 @@ func TestSnapshotCommentEditsOnlySelectedNote(t *testing.T) {
 					t.Fatalf("unexpected snapshot data: %s", saved.Data)
 				}
 				var stored string
-				if err := db.QueryRow("SELECT data FROM snapshots WHERE id = 1").Scan(&stored); err != nil || stored != saved.Data {
+				if err := db.QueryRow("SELECT data FROM snapshots WHERE id = 1").Scan(&stored); err != nil || strings.Contains(stored, `"name":`) || !strings.Contains(stored, `"id":1`) {
+					t.Fatalf("unexpected storage: %s %v", stored, err)
+				} else if expanded, err := snapshotJSON(stored, map[int64]string{1: "Bank"}, false); err != nil || expanded != saved.Data {
 					t.Fatalf("response does not match stored data: %v", err)
 				}
 			})
@@ -92,7 +98,7 @@ func TestSnapshotCommentRejectsStaleOrInvalidTargets(t *testing.T) {
 		status int
 	}{
 		{"changed comment", func(r map[string]any) { r["originalText"] = "Old note" }, 409},
-		{"wrong organization", func(r map[string]any) { r["orgId"] = "missing" }, 409},
+		{"wrong organization", func(r map[string]any) { r["orgId"] = 99 }, 409},
 		{"reordered balance", func(r map[string]any) { r["balanceIndex"] = 0 }, 409},
 		{"removed balance", func(r map[string]any) { r["balanceIndex"] = 2 }, 409},
 		{"changed balance", func(r map[string]any) { r["expectedBalance"].(map[string]any)["amount"] = 199 }, 409},

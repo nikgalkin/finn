@@ -8,15 +8,29 @@ export function normalizeOrganizations(organizations: unknown): ConfiguredOrgani
   return organizations.flatMap((item: unknown) => {
     if (typeof item === 'string') return [{ name: item }];
     if (!item || typeof item !== 'object') return [];
-    const { name, country, archivedAt, color, mcpAlias } = item as Record<string, unknown>;
+    const { id, name, country, archivedAt, color, mcpAlias } = item as Record<string, unknown>;
     if (typeof name !== 'string') return [];
     return [{
+      id: typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined,
       name,
       country: typeof country === 'string' ? country.trim().toUpperCase() || undefined : undefined,
       archivedAt: typeof archivedAt === 'string' && archivedAt ? archivedAt : undefined,
       color: normalizeHexColor(color),
       mcpAlias: typeof mcpAlias === 'string' ? mcpAlias.trim() || undefined : undefined
     }];
+  });
+}
+
+// Negative IDs only identify new rows in the editor. normalizeOrganizations
+// strips them before submission. The server returns rows in submission order.
+export function mergeAssignedOrganizationIds(
+  current: ConfiguredOrganization[], submitted: ConfiguredOrganization[], saved: ConfiguredOrganization[]
+) {
+  const assigned = new Map(submitted.map((org, index) => [org.id, saved[index]?.id]));
+  return current.map(org => {
+    if (org.id === undefined || org.id > 0) return org;
+    const id = assigned.get(org.id);
+    return id ? { ...org, id } : org;
   });
 }
 

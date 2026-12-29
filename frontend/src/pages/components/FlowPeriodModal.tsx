@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowRightLeft, ArrowUp, Copy, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
-import { API_URL, getCurrencyColor, getTagColor } from '../../types';
+import { apiFetch } from '../../lib/api';
+import { getCurrencyColor, getTagColor } from '../../types';
 import type { AppSettings, FlowEntry } from '../../types';
 import { flowAccountBalances, flowBalanceChoices, flowEntryToPeriodDraft, flowPeriodEditorRows, formatTransferRate, selectFlowBalance, serializeFlowPeriodEntries } from '../../lib/cashFlow';
 import type { FlowBalanceOrganization, FlowJournalUpdate, FlowPeriodDraft, FlowPeriodSeed } from '../../lib/cashFlow';
@@ -333,7 +334,7 @@ export function FlowPeriodModal({
       setSaveError({ message: 'Could not confirm the save. Load the saved month and merge before retrying.', conflict: true });
     };
     try {
-      const response = await fetch(`${API_URL}/flows/months/${month}`, {
+      const response = await apiFetch(`/flows/months/${month}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ expectedEntries: expectedEntries.current, entries: serializeFlowPeriodEntries(drafts) })

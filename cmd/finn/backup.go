@@ -190,13 +190,35 @@ func databaseFingerprint(db *sql.DB) (string, error) {
 	rows.Close()
 
 	// Older backup filenames used a fingerprint of snapshots, settings and flows.
-	var hasMigrations bool
+	var hasMigrations, hasDirectory bool
 	var receiptVersion int
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='schema_migrations')").Scan(&hasMigrations); err != nil {
 		return "", err
 	}
 	if hasMigrations {
-		if err := db.QueryRow("SELECT coalesce(max(version), 0) FROM schema_migrations WHERE version IN (7, 8)").Scan(&receiptVersion); err != nil {
+		err := db.QueryRow(`SELECT coalesce(max(version), 0),
+			EXISTS(SELECT 1 FROM schema_migrations WHERE version=9)
+			FROM schema_migrations WHERE version IN (7,8)`).Scan(&receiptVersion, &hasDirectory)
+		if err != nil {
+			return "", err
+		}
+	}
+	if hasDirectory {
+		rows, err := db.Query(`SELECT json_array(id,name,country,color,mcp_alias,archived_at,sort_order,extra)
+			FROM organizations ORDER BY id`)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var data string
+			if err := rows.Scan(&data); err != nil {
+				return "", err
+			}
+			_, _ = h.Write([]byte{'O'})
+			writeFingerprintString(h, data)
+		}
+		if err := rows.Err(); err != nil {
 			return "", err
 		}
 	}
@@ -808,13 +830,18 @@ func RunRestoreJob(cfg *Config, backupFilePath string) error {
 	if err := errors.Join(writeErr, staged.Close()); err != nil {
 		return fmt.Errorf("stage backup: %w", err)
 	}
-	source, err := sqlite3.OpenFlags(staged.Name(), sqlite3.OPEN_READONLY)
+	source, err := sqlite3.OpenFlags(staged.Name(), sqlite3.OPEN_READWRITE)
 	if err != nil {
 		return fmt.Errorf("open staged backup: %w", err)
 	}
-	checkErr := checkSQLiteIntegrity(source)
-	if err := errors.Join(checkErr, source.Close()); err != nil {
-		return fmt.Errorf("backup integrity check: %w", err)
+	if err := checkSQLiteIntegrity(source); err != nil {
+		return fmt.Errorf("backup integrity check: %w", errors.Join(err, source.Close()))
+	}
+	// A restore can rewind organization IDs. Give only the staged copy a
+	// new identity so old browser drafts cannot attach to unrelated rows.
+	idErr := source.Exec(insertDatabaseIDSQL + " ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+	if err := errors.Join(idErr, source.Close()); err != nil {
+		return fmt.Errorf("set restored database ID: %w", err)
 	}
 
 	dbPath := resolveDatabasePath(cfg.Database.Filename)
@@ -826,14 +853,20 @@ func RunRestoreJob(cfg *Config, backupFilePath string) error {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return nil
 		}
-		if err := saveEmergencyRestoreBackup(database, dbPath); err != nil {
+		path, err := saveSQLiteCopy(database, dbPath, ".bak_"+time.Now().Format("2006_01_02_150405")+"_")
+		if err != nil {
 			return fmt.Errorf("save the pre-restore database: %w", err)
 		}
+		log.Printf("💾 Restore: Saved emergency pre-restore database at %s\n", path)
 		return nil
 	}
 	err = replaceSQLiteDatabase(dbPath, staged.Name(), sqlite3.OPEN_READWRITE|sqlite3.OPEN_CREATE|sqlite3.OPEN_URI, beforeReplace)
 	if errors.Is(err, sqlite3.NOTADB) || errors.Is(err, sqlite3.CORRUPT) {
-		err = restoreDamagedDatabase(dbPath, payload)
+		verified, readErr := os.ReadFile(staged.Name())
+		if readErr != nil {
+			return fmt.Errorf("read staged backup: %w", readErr)
+		}
+		err = restoreDamagedDatabase(dbPath, verified)
 	}
 	if err != nil {
 		return fmt.Errorf("restore backup: %w", err)
@@ -923,22 +956,19 @@ func restoreDamagedDatabase(path string, verified []byte) (restoreErr error) {
 	return file.Sync(vfs.SYNC_FULL)
 }
 
-func saveEmergencyRestoreBackup(database *sqlite3.Conn, dbPath string) error {
-	prefix := filepath.Base(dbPath) + ".bak_" + time.Now().Format("2006_01_02_150405") + "_"
-	file, err := os.CreateTemp(filepath.Dir(dbPath), prefix)
+func saveSQLiteCopy(database *sqlite3.Conn, path, suffix string) (string, error) {
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+suffix)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := file.Close(); err != nil {
+	if err = file.Close(); err == nil {
+		err = database.Backup("main", file.Name())
+	}
+	if err != nil {
 		os.Remove(file.Name())
-		return err
+		return "", err
 	}
-	if err := database.Backup("main", file.Name()); err != nil {
-		os.Remove(file.Name())
-		return err
-	}
-	log.Printf("💾 Restore: Saved emergency pre-restore database at %s\n", file.Name())
-	return nil
+	return file.Name(), nil
 }
 
 // StartBackupScheduler handles the async ticking routine

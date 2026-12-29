@@ -1,10 +1,11 @@
 type DraftRestoreBannerProps = {
   draftTimestamp: number;
   onRestore: () => void;
+  onRestoreOriginal?: () => void;
   onDiscard: () => void;
 };
 
-export function DraftRestoreBanner({ draftTimestamp, onRestore, onDiscard }: DraftRestoreBannerProps) {
+export function DraftRestoreBanner({ draftTimestamp, onRestore, onRestoreOriginal, onDiscard }: DraftRestoreBannerProps) {
   return (
     <div className="glass-panel flex justify-between items-center" style={{ borderColor: 'var(--accent)', background: 'rgba(var(--accent-rgb), 0.05)', marginBottom: '32px' }}>
       <div>
@@ -15,6 +16,7 @@ export function DraftRestoreBanner({ draftTimestamp, onRestore, onDiscard }: Dra
       </div>
       <div className="flex gap-2">
         <button className="btn btn-primary" onClick={onRestore}>Restore</button>
+        {onRestoreOriginal && <button className="btn" onClick={onRestoreOriginal}>Restore pre-upgrade draft</button>}
         <button className="btn btn-danger" onClick={onDiscard}>Discard Draft</button>
       </div>
     </div>

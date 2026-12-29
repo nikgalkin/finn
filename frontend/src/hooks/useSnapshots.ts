@@ -1,4 +1,4 @@
-import { API_URL } from '../types';
+import { apiFetch } from '../lib/api';
 import type { ParsedSnapshot, Snapshot } from '../types';
 import { normalizeSnapshotRates } from '../lib/finance';
 import { useAsyncResource } from './useAsyncResource';
@@ -32,7 +32,8 @@ export function useSnapshots(options: UseSnapshotsOptions) {
   const { data, setData, loading, error } = useAsyncResource(
     NO_SNAPSHOTS,
     async () => {
-      const response = await fetch(`${API_URL}/snapshots`);
+      const response = await apiFetch('/snapshots');
+      if (!response.ok) throw new Error((await response.json()).error || 'Failed to load snapshots.');
       const snapshots = await response.json() as Snapshot[];
       return sortSnapshots((snapshots || []).map(snapshot => parseSnapshot(snapshot, baseCurrency)), sort);
     },

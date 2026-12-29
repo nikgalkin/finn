@@ -13,7 +13,7 @@ import (
 type snapshotCommentRequest struct {
 	SnapshotID      int            `json:"snapshotID" binding:"required"`
 	Type            string         `json:"type" binding:"required,oneof=snapshot org balance"`
-	OrgID           string         `json:"orgId"`
+	OrgID           int64          `json:"orgId"`
 	BalanceIndex    *int           `json:"balanceIndex"`
 	ExpectedBalance map[string]any `json:"expectedBalance"`
 	OriginalText    *string        `json:"originalText" binding:"required"`
@@ -27,7 +27,7 @@ func setupSnapshotCommentAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if (req.Type != "snapshot" && req.OrgID == "") ||
+		if (req.Type != "snapshot" && req.OrgID <= 0) ||
 			(req.Type == "balance" && (req.BalanceIndex == nil || *req.BalanceIndex < 0 || req.ExpectedBalance == nil)) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "A comment target is required."})
 			return
@@ -53,6 +53,16 @@ func setupSnapshotCommentAPI(api *gin.RouterGroup, db *sql.DB) {
 		conflict := func() {
 			c.JSON(http.StatusConflict, gin.H{"error": "The comment or its balance changed. Your text has not been saved. Reload the feed before editing again."})
 		}
+		orgs, err := loadDirectory(c.Request.Context(), db)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		names := orgs.names()
+		if _, err := snapshotData(data, names, false); err != nil {
+			conflict()
+			return
+		}
 		target := root
 		path := "$"
 		if req.Type != "snapshot" {
@@ -60,16 +70,12 @@ func setupSnapshotCommentAPI(api *gin.RouterGroup, db *sql.DB) {
 			organizations, _ := root["organizations"].([]any)
 			for index, value := range organizations {
 				org, ok := value.(map[string]any)
-				if !ok || org["id"] != req.OrgID {
+				if !ok || org["id"] != float64(req.OrgID) {
 					continue
-				}
-				// Ambiguous IDs cannot safely identify a comment.
-				if target != nil {
-					conflict()
-					return
 				}
 				target = org
 				path = fmt.Sprintf("$.organizations[%d]", index)
+				break
 			}
 			if target == nil {
 				conflict()
@@ -108,6 +114,11 @@ func setupSnapshotCommentAPI(api *gin.RouterGroup, db *sql.DB) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"id": req.SnapshotID, "month": month, "data": saved, "duration_seconds": durationSeconds})
+		expanded, err := snapshotJSON(saved, names, false)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"id": req.SnapshotID, "month": month, "revision": snapshotRevision(int64(req.SnapshotID), durationSeconds, saved), "data": expanded, "duration_seconds": durationSeconds})
 	})
 }

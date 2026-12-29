@@ -5,7 +5,7 @@ import { useCloseOnEscape } from '../../hooks/useCloseOnEscape';
 
 export type ActiveSnapshotComment = {
   type: 'month' | 'org' | 'balance';
-  orgId?: string;
+  orgId?: number;
   index?: number;
   text: string;
   initialText: string;

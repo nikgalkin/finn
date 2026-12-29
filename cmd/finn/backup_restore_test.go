@@ -46,6 +46,10 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 			}
 
 			db := initDB(cfg, false)
+			originalScope, err := databaseScope(db, false)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := db.Exec(
 				"INSERT INTO snapshots (month, data, duration_seconds) VALUES ('2026-01', '{\"kept\":true}', 7)",
 			); err != nil {
@@ -76,6 +80,9 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 			if err := db.QueryRow("SELECT month FROM snapshots").Scan(&monthBeforeRestore); err != nil || monthBeforeRestore != "2026-02" {
 				t.Fatalf("failed restore changed the online database: month=%q, err=%v", monthBeforeRestore, err)
 			}
+			if scope, err := databaseScope(db, false); err != nil || scope != originalScope {
+				t.Fatalf("failed restore changed the active draft scope: %v", err)
+			}
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -86,6 +93,21 @@ func TestRestoreBringsBackTheDatabaseCapturedByTheBackupJob(t *testing.T) {
 
 			restored := initDB(cfg, false)
 			t.Cleanup(func() { restored.Close() })
+			assertQueryCount(t, restored, "SELECT count(*) FROM settings WHERE key='database_id'", 1)
+			if scope, err := databaseScope(restored, false); err != nil || scope == originalScope {
+				t.Fatalf("restore reused the original draft scope: %v", err)
+			}
+			verified := verifyBackupArtifact(cfg, "test", filepath.Base(backupPath))
+			if verified.Status != "verified" || !verified.MatchesName {
+				t.Fatalf("restore invalidated the source backup: %+v", verified)
+			}
+			cfg.Backup.OnlyIfChanged = true
+			if report := RunBackupJob(cfg, restored); report.Status != backupStatusSuccess || report.Fingerprint == verified.Fingerprint {
+				t.Fatalf("new database ID did not trigger a backup: %+v", report)
+			}
+			if report := RunBackupJob(cfg, restored); report.Status != backupStatusSkipped {
+				t.Fatalf("unchanged restored database backed up twice: %+v", report)
+			}
 
 			var data string
 			var duration int
@@ -195,6 +217,8 @@ func TestRestorePreservesDamagedDatabaseAndRecoversFromValidBackup(t *testing.T)
 		t.Fatalf("incorrect emergency copy: %v", err)
 	}
 	restored := openTestSQLite(t, path)
+	assertQueryCount(t, restored, "SELECT count(*) FROM settings WHERE key='database_id'", 1)
+	assertQueryCount(t, openTestSQLite(t, source), "SELECT count(*) FROM settings WHERE key='database_id'", 0)
 	var month string
 	if err := restored.QueryRow("SELECT month FROM snapshots").Scan(&month); err != nil || month != "2026-07" {
 		t.Fatalf("restore failed: %s %v", month, err)

@@ -32,6 +32,13 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 		t.Fatalf("demo non-yielding tags = %s, want checking and cash", nonYieldingTags)
 	}
 
+	catalog, err := loadDirectory(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalog.names()[2] != "Acorn Vault" {
+		t.Fatal("demo organization 2 should be Acorn Vault")
+	}
 	rows, err := db.Query("SELECT data FROM snapshots ORDER BY month")
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +56,7 @@ func TestSQLMigrationsBootstrapDemoData(t *testing.T) {
 		}
 		var deposit float64
 		for _, organization := range snapshot.Organizations {
-			if organization.Name != "Acorn Vault" || len(organization.Balances) == 0 {
+			if organization.ID != float64(2) || organization.Name != "" || len(organization.Balances) == 0 {
 				continue
 			}
 			deposit = numberValue(organization.Balances[0].Amount)

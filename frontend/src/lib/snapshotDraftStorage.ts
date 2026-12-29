@@ -9,12 +9,14 @@ const SNAPSHOT_DRAFT_TTL_MS = SNAPSHOT_DRAFT_TTL_DAYS * 24 * 60 * 60 * 1000;
 
 export type SnapshotDraft = {
   version: 1;
+  unscoped?: boolean;
   data: SnapshotDraftData;
   currentMonth: string;
   durationSeconds: number;
   timestamp: number;
   snapshotRevision?: string;
   changeSummary?: SnapshotDraftChangeSummary;
+  originalDraft?: Omit<SnapshotDraft, 'originalDraft'>;
 };
 
 export type SnapshotDraftSummary = SnapshotDraft & {
@@ -78,12 +80,15 @@ const normalizeDraft = (value: unknown): SnapshotDraft | null => {
   const durationSeconds = Number(value.durationSeconds);
   return {
     version: 1,
+    ...(value.unscoped === true ? { unscoped: true } : {}),
     data: value.data as SnapshotDraftData,
     currentMonth: value.currentMonth,
     durationSeconds: Number.isFinite(durationSeconds) && durationSeconds >= 0 ? durationSeconds : 0,
     timestamp,
     snapshotRevision: typeof value.snapshotRevision === 'string' ? value.snapshotRevision : undefined,
-    changeSummary: normalizeChangeSummary(value.changeSummary)
+    changeSummary: normalizeChangeSummary(value.changeSummary),
+    ...(isRecord(value.originalDraft) && isRecord(value.originalDraft.data) && Array.isArray(value.originalDraft.data.organizations)
+      ? { originalDraft: value.originalDraft as SnapshotDraft } : {})
   };
 };
 
@@ -106,7 +111,7 @@ export const readSnapshotDraft = (
   storage: DraftStorage | null = browserStorage(),
   now = Date.now()
 ): SnapshotDraft | null => {
-  if (!storage) return null;
+  if (!storage || !key) return null;
 
   try {
     const serialized = storage.getItem(key);
@@ -129,10 +134,13 @@ export const writeSnapshotDraft = (
   draft: Omit<SnapshotDraft, 'version'>,
   storage: DraftStorage | null = browserStorage()
 ) => {
-  if (!storage) return false;
+  if (!storage || !key) return false;
 
   try {
-    storage.setItem(key, JSON.stringify({ ...draft, version: 1 } satisfies SnapshotDraft));
+    const previous = readSnapshotDraft(key, storage, draft.timestamp);
+    const legacy = previous?.unscoped || previous?.data.organizations.some(org => typeof org?.id === 'string');
+    const originalDraft = previous?.originalDraft ?? (previous && legacy ? previous : undefined);
+    storage.setItem(key, JSON.stringify({ ...draft, originalDraft, version: 1 } satisfies SnapshotDraft));
     notifyDraftsChanged();
     return true;
   } catch {
@@ -144,13 +152,16 @@ export const removeSnapshotDraft = (
   key: string,
   storage: DraftStorage | null = browserStorage()
 ) => {
-  if (!storage) return;
+  if (!storage || !key) return;
   safelyRemove(storage, key);
   notifyDraftsChanged();
 };
 
-const draftPresentation = (key: string, draft: SnapshotDraft) => {
-  const suffix = key.slice(SNAPSHOT_DRAFT_PREFIX.length);
+export const snapshotDraftKey = (scope: string, suffix: string) => (
+  scope ? SNAPSHOT_DRAFT_PREFIX + scope + ':' + suffix : ''
+);
+
+const draftPresentation = (suffix: string, draft: SnapshotDraft) => {
   if (suffix === 'new') {
     return { label: `New snapshot · ${draft.currentMonth}`, route: '/snapshot/new' };
   }
@@ -167,22 +178,43 @@ const draftPresentation = (key: string, draft: SnapshotDraft) => {
   };
 };
 
+const draftKeys = (storage: DraftStorage) => Array.from({ length: storage.length }, (_, index) => storage.key(index))
+  .filter((key): key is string => Boolean(key?.startsWith(SNAPSHOT_DRAFT_PREFIX)));
+
+// Only an explicit null requests older drafts whose database is unknown.
 export const listSnapshotDrafts = (
+  scope: string | null,
   storage: DraftStorage | null = browserStorage(),
   now = Date.now()
 ): SnapshotDraftSummary[] => {
-  if (!storage) return [];
-
-  const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index))
-    .filter((key): key is string => Boolean(key?.startsWith(SNAPSHOT_DRAFT_PREFIX)));
-
-  return keys.flatMap(key => {
+  if (!storage || scope === '') return [];
+  const prefix = scope === null ? SNAPSHOT_DRAFT_PREFIX : snapshotDraftKey(scope, '');
+  return draftKeys(storage).flatMap(key => {
+    if (!key.startsWith(prefix) || (scope === null && key.includes(':'))) return [];
     const draft = readSnapshotDraft(key, storage, now);
     if (!draft) return [];
-    return [{ key, ...draft, ...draftPresentation(key, draft) }];
+    return [{ key, ...draft, ...draftPresentation(key.slice(prefix.length), draft) }];
   }).sort((left, right) => right.timestamp - left.timestamp);
 };
 
+export const importSnapshotDraft = (
+  scope: string, key: string, storage: DraftStorage | null = browserStorage()
+) => {
+  if (!storage || !scope || scope.startsWith('demo-') || !key.startsWith(SNAPSHOT_DRAFT_PREFIX) || key.includes(':')) return false;
+  const draft = readSnapshotDraft(key, storage);
+  const target = snapshotDraftKey(scope, key.slice(SNAPSHOT_DRAFT_PREFIX.length));
+  if (!draft || readSnapshotDraft(target, storage)) return false;
+  try {
+    // Never trust numeric IDs from a database we cannot identify.
+    storage.setItem(target, JSON.stringify({ ...draft, unscoped: true }));
+  } catch {
+    return false;
+  }
+  removeSnapshotDraft(key, storage);
+  return true;
+};
+
 export const pruneExpiredSnapshotDrafts = () => {
-  listSnapshotDrafts();
+  const storage = browserStorage();
+  if (storage) draftKeys(storage).forEach(key => readSnapshotDraft(key, storage));
 };

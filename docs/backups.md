@@ -26,6 +26,8 @@ Each target is independent, so you can combine a local directory with Google Dri
 * `retention` is applied per target and defaults to `10` when omitted or set to a non-positive value.
 * Target paths support environment variables such as `$HOME`.
 
+The first web launch after the upgrade stores a database identifier in `settings` to keep browser drafts separate. It is included in the backup fingerprint, so Finn may create one new backup even if you have not edited a snapshot. Portable exports omit this identifier.
+
 Backup filenames include the Finn version that created them without dots, for example `finn_backup_2026_07_20_183000_v140_<fingerprint>.enc`. Local development builds use `vdev`.
 
 ## Backup statuses
@@ -73,13 +75,20 @@ List configured targets and their readable backup files:
 finn backup list
 ```
 
-Stop the Finn web server and MCP connections that use the database. Then restore an encrypted `.enc` or unencrypted `.db` backup:
+> **Backups from before schema 009.** The first Finn release after **March 21, 2027**, will remove
+> [automatic conversion of older databases](usage.md#upgrading-an-existing-database).
+> After that change, use a Finn release that still supports conversion to restore and open the backup.
+> Create a new backup before switching to the latest release.
+
+Save any browser drafts you want to keep, then stop the Finn web server and MCP connections that use the database. Restore an encrypted `.enc` or unencrypted `.db` backup with the following command.
 
 ```shell
 finn backup restore /path/to/finn_backup_file.enc
 ```
 
 Finn checks the backup, locks the database through SQLite, and keeps a consistent emergency copy next to the current database. If the database is busy, the error lists the names and PIDs of processes that `lsof` can see using it. Reopen Finn and reconnect MCP after the restore passes its integrity check.
+
+Each restore assigns a fresh `database_id` to the restored database. Earlier browser drafts stay hidden because the restored database can reuse organization IDs. The original backup file and its fingerprint stay intact. The new identifier changes the restored database's fingerprint, so the next backup runs even with `only_if_changed` enabled.
 
 If SQLite detects corruption in the existing database, Finn preserves its original file and any journal or WAL sidecars in a neighboring `.bak_damaged_` directory before installing the verified backup.
 

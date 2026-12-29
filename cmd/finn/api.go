@@ -24,8 +24,8 @@ var (
 )
 
 func settingsWithDefaults(value string) (string, error) {
-	settings := make(map[string]any)
-	if err := json.Unmarshal([]byte(value), &settings); err != nil {
+	settings, err := decodeJSONObject(value)
+	if err != nil {
 		return "", fmt.Errorf("decode settings: %w", err)
 	}
 
@@ -99,12 +99,15 @@ func isLocalRequest(r *http.Request) bool {
 	return isLoopbackOrigin(origin)
 }
 
+const databaseHeader = "X-Finn-Database"
+
 // newCORSMiddleware is the outer layer: only a page served from this machine may
 // read a response. The loopback check on the API group is what actually blocks a
 // foreign origin from driving the endpoints.
 func newCORSMiddleware() gin.HandlerFunc {
 	corsConfig := cors.DefaultConfig()
 	corsConfig.AllowOriginFunc = isLoopbackOrigin
+	corsConfig.AllowHeaders = append(corsConfig.AllowHeaders, databaseHeader)
 	return cors.New(corsConfig)
 }
 
@@ -121,9 +124,24 @@ func requireLocalRequest(message string) gin.HandlerFunc {
 	}
 }
 
-func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBackup func() BackupReport) {
+func setupAPI(r *gin.Engine, db *sql.DB, scope string, requestShutdown func(), runShutdownBackup func() BackupReport) *gin.RouterGroup {
 	api := r.Group("/api")
 	api.Use(requireLocalRequest("this API is only available locally"))
+
+	// A tab can outlive the server. Older clients may omit the header, so
+	// require it on mutations and check it on reads whenever supplied.
+	api.Use(func(c *gin.Context) {
+		expected := c.GetHeader(databaseHeader)
+		if expected == "" {
+			switch c.Request.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				return
+			}
+			c.AbortWithStatusJSON(http.StatusPreconditionFailed, gin.H{"error": "Missing X-Finn-Database. Reload Finn or get databaseScope from GET /api/settings."})
+		} else if expected != scope {
+			c.AbortWithStatusJSON(http.StatusPreconditionFailed, gin.H{"error": "The database changed. Reopen the original database and reload this tab."})
+		}
+	})
 
 	api.GET("/version", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"version": version})
@@ -159,7 +177,13 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 	})
 
 	api.GET("/snapshots", func(c *gin.Context) {
-		rows, err := db.Query("SELECT id, month, data, duration_seconds FROM snapshots ORDER BY month DESC")
+		orgs, err := loadDirectory(c.Request.Context(), db)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		names := orgs.names()
+		rows, err := db.Query("SELECT id, month, data, coalesce(duration_seconds,0) FROM snapshots ORDER BY month DESC")
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -176,7 +200,16 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
+			data, err = snapshotJSON(data, names, false)
+			if err != nil {
+				c.JSON(500, gin.H{"error": month + ": " + err.Error()})
+				return
+			}
 			snapshots = append(snapshots, gin.H{"id": id, "month": month, "data": data, "duration_seconds": durationSeconds})
+		}
+		if err := rows.Err(); err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
 		}
 		c.JSON(http.StatusOK, snapshots)
 	})
@@ -195,7 +228,17 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			}
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"id": id, "month": month, "data": data, "duration_seconds": durationSeconds, "revision": snapshotRevision(id, durationSeconds, data)})
+		orgs, err := loadDirectory(c.Request.Context(), db)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		expanded, err := snapshotJSON(data, orgs.names(), false)
+		if err != nil {
+			c.JSON(500, gin.H{"error": month + ": " + err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"id": id, "month": month, "data": expanded, "duration_seconds": durationSeconds, "revision": snapshotRevision(id, durationSeconds, data)})
 	})
 
 	saveSnapshot := func(c *gin.Context) {
@@ -214,6 +257,16 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 			return
 		}
 		defer tx.Rollback()
+		orgs, err := loadDirectory(ctx, tx)
+		if err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+		req.Data, err = snapshotJSON(req.Data, orgs.names(), true)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
 		if origMonth := c.Param("month"); origMonth != "" {
 			if req.ExpectedRevision == "" {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "A snapshot revision is required."})
@@ -265,49 +318,37 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 	})
 
 	api.GET("/settings", func(c *gin.Context) {
+		// The tools for diagnosing and repairing settings still need a scope.
+		fail := func(err error) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "databaseScope": scope})
+		}
 		var value string
 		err := db.QueryRow("SELECT value FROM settings WHERE key = 'master_data'").Scan(&value)
 		if err != nil {
 			if err == sql.ErrNoRows {
-				value = `{"organizations":["AlfaBank","KapitalBank","Cash"],
-					"autoFetchCurrencies":["USD","EUR","UZS"]}`
+				value = `{"autoFetchCurrencies":["USD","EUR","UZS"]}`
 			} else {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				fail(err)
 				return
 			}
 		}
-		value, err = settingsWithDefaults(value)
+		orgs, err := loadDirectory(c.Request.Context(), db)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			fail(err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"value": value})
+		value, err = withDirectory(value, orgs)
+		if err == nil {
+			value, err = settingsWithDefaults(value)
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"value": value, "directoryRevision": directoryRevision(orgs), "databaseScope": scope})
 	})
 
-	api.POST("/settings", func(c *gin.Context) {
-		var req struct {
-			Value string `json:"value" binding:"required"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		var settings mcpSettings
-		if err := json.Unmarshal([]byte(req.Value), &settings); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid organization or Cash Flow settings"})
-			return
-		}
-		if _, err := settings.flowNames(&mcpAliases{}); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		_, err := db.Exec("INSERT INTO settings (key, value) VALUES ('master_data', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", req.Value)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	api.POST("/settings", func(c *gin.Context) { saveSettings(c, db) })
 
 	api.GET("/rates", func(c *gin.Context) {
 		rows, err := db.Query("SELECT month, json_extract(data, '$.rates') as rates FROM snapshots ORDER BY month ASC")
@@ -328,4 +369,5 @@ func setupAPI(r *gin.Engine, db *sql.DB, requestShutdown func(), runShutdownBack
 		}
 		c.JSON(http.StatusOK, ratesHistory)
 	})
+	return api
 }
